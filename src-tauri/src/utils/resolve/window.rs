@@ -25,11 +25,17 @@ const DEFAULT_DECORATIONS: bool = true;
 
 /// 构建新的 WebView 窗口
 pub async fn build_new_window() -> Result<WebviewWindow, String> {
+    build_new_window_at(None).await
+}
+
+/// 构建新的 WebView 窗口，可指定启动路由（Minclash 从迷你窗口进入完整 UI 时使用）
+pub async fn build_new_window_at(start_page_override: Option<&str>) -> Result<WebviewWindow, String> {
     let app_handle = handle::Handle::app_handle();
 
     let config = Config::verge().await;
     let latest = config.latest_arc();
-    let start_page = latest.start_page.as_deref().unwrap_or("/");
+    let configured_page = latest.start_page.as_deref().unwrap_or("/");
+    let start_page = start_page_override.unwrap_or(configured_page);
     let initial_theme_mode = match latest.theme_mode.as_deref() {
         Some("dark") => "dark",
         Some("light") => "light",

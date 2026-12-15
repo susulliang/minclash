@@ -119,6 +119,9 @@ impl WindowManager {
             return WindowOperationResult::NoAction;
         }
 
+        // Minclash：托盘/外部唤起主窗口时，关闭迷你窗口，避免同时存在两个窗口
+        crate::minclash::window::close_mini_window();
+
         logging!(info, Type::Window, "开始智能显示主窗口");
         logging!(debug, Type::Window, "{}", Self::get_window_status_info());
 

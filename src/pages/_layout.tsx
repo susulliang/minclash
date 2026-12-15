@@ -40,6 +40,7 @@ import { WindowControls } from '@/components/layout/window-controller'
 import { useI18n } from '@/hooks/use-i18n'
 import { useVerge } from '@/hooks/use-verge'
 import { useWindowDecorations } from '@/hooks/use-window'
+import { MinclashMiniButton } from '@/minclash'
 import { useThemeMode } from '@/services/states'
 import getSystem from '@/utils/get-system'
 
@@ -450,7 +451,9 @@ const Layout = () => {
           </div>
 
           <div className="layout-content__right">
-            <div className="the-bar"></div>
+            <div className="the-bar">
+              <MinclashMiniButton />
+            </div>
             <div className="the-content">
               <BaseErrorBoundary>
                 <Outlet />

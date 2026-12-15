@@ -1,0 +1,33 @@
+{
+  "miniclash": {
+    "status": {
+      "connected": "已連線",
+      "disconnected": "未連線",
+      "pending": "正在切換…"
+    },
+    "actions": {
+      "connect": "一鍵連線",
+      "disconnect": "中斷連線",
+      "switchNode": "快速切換",
+      "openFullUI": "開啟完整介面",
+      "openMiniPlayer": "回到迷你",
+      "addSubscription": "新增訂閱",
+      "retryDelay": "延遲檢測"
+    },
+    "labels": {
+      "currentNode": "目前節點",
+      "noNode": "尚未選擇節點",
+      "noSubscription": "還沒有訂閱",
+      "noSubscriptionHint": "新增一個訂閱，貓咪就能帶你出發",
+      "footerHint": "點右上角設定進入完整介面",
+      "traffic": "即時流量"
+    },
+    "home": {
+      "status": "狀態",
+      "node": "節點",
+      "latency": "延遲",
+      "addSubscription": "新增訂閱",
+      "noNode": "未選擇節點"
+    }
+  }
+}

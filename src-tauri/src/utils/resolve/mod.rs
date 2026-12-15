@@ -16,7 +16,7 @@ use crate::{
     feat,
     module::{auto_backup::AutoBackupManager, lightweight::auto_lightweight_boot},
     process::AsyncHandler,
-    utils::{init, server, window_manager::WindowManager},
+    utils::{init, server},
 };
 use clash_verge_logging::{Type, logging, logging_error};
 use clash_verge_signal;
@@ -208,7 +208,8 @@ pub(super) async fn init_window() {
         use crate::core::handle::Handle;
         Handle::global().set_activation_policy_accessory();
     }
-    WindowManager::create_window(!is_silent_start).await;
+    // Minclash：启动只创建迷你窗口，完整 UI 主窗口在点击 Settings 时按需创建
+    crate::minclash::window::create_startup_window(!is_silent_start).await;
 }
 
 pub fn resolve_done() {

@@ -9,6 +9,7 @@ import { RouterProvider } from 'react-router'
 import { MihomoWebSocket } from 'tauri-plugin-mihomo-api'
 
 import { BaseErrorBoundary } from './components/base'
+import { installMinclashI18n } from './minclash'
 import { router } from './pages/_routers'
 import { AppDataProvider } from './providers/app-data-provider'
 import { WindowProvider } from './providers/window'
@@ -65,6 +66,7 @@ const initializeApp = (initialThemeMode: 'light' | 'dark') => {
 }
 
 const bootstrap = async () => {
+  installMinclashI18n()
   const { initialThemeMode } = await preloadAppData()
   initializeApp(initialThemeMode)
 }

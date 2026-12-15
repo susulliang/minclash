@@ -16,10 +16,10 @@ import ProxiesSvg from '@/assets/image/itemicon/proxies.svg?react'
 import RulesSvg from '@/assets/image/itemicon/rules.svg?react'
 import SettingsSvg from '@/assets/image/itemicon/settings.svg?react'
 import UnlockSvg from '@/assets/image/itemicon/unlock.svg?react'
+import { MinclashHome, MiniPlayer } from '@/minclash'
 
 import Layout from './_layout'
 import ConnectionsPage from './connections'
-import HomePage from './home'
 import ProfilesPage from './profiles'
 import ProxiesPage from './proxies'
 import RulesPage from './rules'
@@ -31,7 +31,7 @@ export const navItems = [
     label: 'layout.components.navigation.tabs.home',
     path: '/',
     icon: [<HomeRoundedIcon key="mui" />, <HomeSvg key="svg" />],
-    Component: HomePage,
+    Component: MinclashHome,
   },
   {
     label: 'layout.components.navigation.tabs.proxies',
@@ -78,6 +78,10 @@ export const navItems = [
 ]
 
 export const router = createBrowserRouter([
+  {
+    path: '/mini',
+    Component: MiniPlayer,
+  },
   {
     path: '/',
     Component: Layout,
