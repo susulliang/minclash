@@ -20,23 +20,25 @@ export const usePrimaryProxy = () => {
   const mode = clashConfig?.mode?.toLowerCase() || 'rule'
 
   return useMemo(() => {
-    const groups = proxies?.groups ?? []
-    const records = proxies?.records ?? {}
+    const groups: IProxyGroupItem[] = proxies?.groups ?? []
+    const records: Record<string, IProxyItem> = proxies?.records ?? {}
 
-    let group =
-      groups.find((item) =>
+    let group: IProxyGroupItem | undefined =
+      groups.find((item: IProxyGroupItem) =>
         PRIMARY_KEYWORDS.some((keyword) =>
           item.name.toLowerCase().includes(keyword.toLowerCase()),
         ),
-      ) ?? groups.find((item) => item.name !== 'GLOBAL')
+      ) ?? groups.find((item: IProxyGroupItem) => item.name !== 'GLOBAL')
 
     if (mode === 'global' && proxies?.global) {
-      group = proxies.global
+      group = proxies.global as IProxyGroupItem
     }
 
     const currentName = group?.now
     const currentProxy = currentName ? (records[currentName] ?? null) : null
-    const nodes = (group?.all ?? []).filter((node) => !node.hidden)
+    const nodes: IProxyItem[] = (group?.all ?? []).filter(
+      (node: IProxyItem) => !node.hidden,
+    )
 
     return {
       mode,

@@ -7,6 +7,7 @@ mod constants;
 mod core;
 mod enhance;
 mod feat;
+mod minclash;
 mod module;
 mod process;
 pub mod utils;
@@ -215,6 +216,9 @@ mod app_init {
             cmd::restore_webdav_backup,
             cmd::get_unlock_items,
             cmd::check_media_unlock,
+            // Minclash 迷你窗口 / 主窗口切换
+            minclash::window::minclash_open_main_window,
+            minclash::window::minclash_open_mini_window,
         ]
     }
 }

@@ -160,7 +160,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  padding: clamp(24px, 1.9vw, 34px);
+  padding: clamp(20px, 1.6vw, 28px);
   border-radius: 34px;
   background: var(--mini-card-bg);
   border: 1px solid var(--mini-card-border);
@@ -355,11 +355,38 @@
   }
 }
 
+.mini-head__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.mini-settings.mini-close {
+  width: 34px;
+  height: 34px;
+
+  &:hover {
+    color: #e0566a;
+    transform: scale(1.06);
+  }
+}
+
+/* 无边框窗口的拖拽热区 */
+.mini-drag {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 36px;
+  z-index: 0;
+}
+
 /* ------------------------------------------------------------------ node */
 .mini-node {
   position: relative;
-  margin-top: clamp(18px, 1.6vw, 24px);
-  padding: clamp(16px, 1.4vw, 20px) clamp(16px, 1.4vw, 20px);
+  margin-top: 14px;
+  padding: 14px 16px;
   border-radius: 24px;
   background: var(--mini-inner);
   border: 1px solid var(--mini-inner-border);
@@ -524,6 +551,142 @@
   }
 }
 
+/* ------------------------------------------------------- live 区域（模式+流量） */
+.mini-live {
+  margin-top: 12px;
+  padding: 10px 14px 8px;
+  border-radius: 20px;
+  background: var(--mini-inner);
+  border: 1px solid var(--mini-inner-border);
+  box-shadow: var(--mini-inner-shadow);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+
+}
+
+/* 水平模式滑杆 */
+.mini-modes {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  width: 100%;
+  height: 32px;
+  margin-bottom: 8px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--mini-chip);
+  border: 1px solid var(--mini-chip-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+
+  &__thumb {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 3px;
+    width: calc((100% - 6px) / 3);
+    border-radius: 999px;
+    background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.96),
+      rgba(255, 255, 255, 0.72)
+    );
+    box-shadow:
+      0 6px 14px -9px rgba(92, 55, 128, 0.8),
+      inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    transition: transform 340ms cubic-bezier(0.22, 1, 0.3, 1);
+    pointer-events: none;
+  }
+
+  &__item {
+    position: relative;
+    z-index: 1;
+    padding: 0;
+    border: none;
+    border-radius: 999px;
+    background: none;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--mini-text-soft);
+    cursor: pointer;
+    transition: color 200ms ease;
+
+    &.is-active {
+      color: var(--mini-text);
+      font-weight: 750;
+    }
+
+    &:hover {
+      color: var(--mini-text);
+    }
+  }
+}
+
+.mini-page[data-theme='dark'] .mini-modes__thumb {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.22),
+    rgba(255, 255, 255, 0.1)
+  );
+  box-shadow:
+    0 6px 16px -10px rgba(0, 0, 0, 0.9),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+/* 复用 TrafficGraph 的容器 */
+.mini-traffic {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  &__rates {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 10.5px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    color: var(--mini-text-soft);
+
+    .is-up {
+      color: #c47a3c;
+    }
+
+    .is-down {
+      color: #3f86c9;
+    }
+  }
+
+  &__graph {
+    height: 46px;
+    margin: 0 -6px -2px;
+    cursor: pointer;
+    opacity: 0.94;
+    transition: opacity 200ms ease;
+
+    &:hover {
+      opacity: 1;
+    }
+  }
+}
+
+.mini-page[data-theme='dark'] .mini-traffic__rates {
+  .is-up {
+    color: #ffb884;
+  }
+
+  .is-down {
+    color: #8fc8ff;
+  }
+}
+
 /* --------------------------------------------------------------- actions */
 .mini-connect {
   position: relative;
@@ -532,8 +695,8 @@
   justify-content: center;
   gap: 9px;
   width: 100%;
-  height: clamp(50px, 4.2vw, 56px);
-  margin-top: clamp(16px, 1.5vw, 20px);
+  height: clamp(48px, 4vw, 54px);
+  margin-top: 14px;
   border: none;
   border-radius: 999px;
   font-family: inherit;
@@ -611,8 +774,8 @@
   align-items: center;
   gap: 9px;
   width: 100%;
-  height: clamp(46px, 3.8vw, 52px);
-  margin-top: 12px;
+  height: clamp(44px, 3.6vw, 50px);
+  margin-top: 10px;
   padding: 0 16px;
   border-radius: 999px;
   border: 1px solid var(--mini-chip-border);
@@ -743,8 +906,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-top: clamp(14px, 1.2vw, 18px);
-  padding-top: 12px;
+  margin-top: 12px;
+  padding-top: 10px;
   border-top: 1px dashed var(--mini-divider);
   font-size: 11.5px;
   color: var(--mini-text-faint);

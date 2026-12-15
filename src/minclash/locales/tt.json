@@ -1,0 +1,33 @@
+{
+  "miniclash": {
+    "status": {
+      "connected": "Тоташтырылган",
+      "disconnected": "Тоташтырылмаган",
+      "pending": "Күчү…"
+    },
+    "actions": {
+      "connect": "Тоташтыру",
+      "disconnect": "Өзү",
+      "switchNode": "Төенне алыштыру",
+      "openFullUI": "Тулы интерфейсны ачу",
+      "openMiniPlayer": "Минига кайту",
+      "addSubscription": "Подписка өстәү",
+      "retryDelay": "Кисекүне тикшерү"
+    },
+    "labels": {
+      "currentNode": "Агымдагы төен",
+      "noNode": "Төен сайланмаган",
+      "noSubscription": "Подписка юк",
+      "noSubscriptionHint": "Подписка өстәгез, мәче сезнең белән юлга чыгар",
+      "footerHint": "Уң өстәге көйләүләрдән тулы интерфейсны ачыгыз",
+      "traffic": "Тере трафик"
+    },
+    "home": {
+      "status": "Халәт",
+      "node": "Төен",
+      "latency": "Кисекү",
+      "addSubscription": "Подписка өстәү",
+      "noNode": "Төен сайланмаган"
+    }
+  }
+}
