@@ -95,7 +95,7 @@ pub async fn build_mini_window() -> Result<WebviewWindow, String> {
         MINI_WINDOW_LABEL,
         tauri::WebviewUrl::App("/mini".into()),
     )
-    .title("Minclash")
+    .title("Mini Klash")
     .center()
     .decorations(MINI_DECORATIONS)
     .fullscreen(false)

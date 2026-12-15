@@ -7,8 +7,7 @@ Minclash 相对上游 Clash Verge Rev 的改动全部收敛在本目录，上游
 ```
 src/minclash/
 ├── pages/
-│   ├── mini-player.tsx      # /mini 迷你播放器（独立窗口）
-│   └── home.tsx             # 完整 UI 的精简首页
+│   └── mini-player.tsx      # /mini 迷你播放器（独立窗口）
 ├── components/
 │   ├── mini-mode-switch.tsx # 水平模式滑杆（Rules / Global / Direct）
 │   ├── mini-traffic.tsx     # 复用完整版 TrafficGraph + useTrafficData
@@ -27,7 +26,7 @@ src/minclash/
 | 文件 | 改动 |
 | --- | --- |
 | `src/main.tsx` | 引入并调用 `installMinclashI18n()` |
-| `src/pages/_routers.tsx` | `/mini` 顶层路由；首页指向 `MinclashHome` |
+| `src/pages/_routers.tsx` | `/mini` 顶层路由；`/` 仍使用上游 `HomePage` |
 | `src/pages/_layout.tsx` | `.the-bar` 渲染 `MinclashMiniButton` |
 | `src-tauri/src/lib.rs` | `mod minclash;` + 注册 2 个窗口切换命令 |
 | `src-tauri/src/utils/resolve/mod.rs` | 启动只创建迷你窗口 |
@@ -35,7 +34,7 @@ src/minclash/
 | `src-tauri/src/utils/resolve/window.rs` | 新增 `build_new_window_at(route)` |
 | `src-tauri/capabilities/*.json` | `windows` / `webviews` 增加 `mini` |
 
-`src/pages/home.tsx` 保持上游原样，精简首页通过路由接入。
+完整 UI 的 `/` 首页保持上游 `src/pages/home.tsx` 原样，Minclash 定制只作用于迷你窗口；完整 UI 的 Settings 仍从迷你窗口进入。
 
 ## 拉取上游后重新叠加
 

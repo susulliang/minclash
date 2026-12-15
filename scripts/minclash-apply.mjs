@@ -17,7 +17,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const checkOnly = process.argv.includes('--check')
 
 const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8')
-const write = (file, content) => fs.writeFileSync(path.join(ROOT, file), content)
+const write = (file, content) =>
+  fs.writeFileSync(path.join(ROOT, file), content)
 
 const patches = [
   // ---------------------------------------------------------------- 前端
@@ -36,22 +37,16 @@ const patches = [
       'const bootstrap = async () => {\n  installMinclashI18n()\n  const { initialThemeMode } = await preloadAppData()',
   },
   {
-    name: '_routers.tsx: 引入 Minclash 页面',
+    name: '_routers.tsx: 引入 Minclash 迷你窗口',
     file: 'src/pages/_routers.tsx',
     find: "import Layout from './_layout'\nimport ConnectionsPage from './connections'\nimport HomePage from './home'",
     replace:
-      "import { MinclashHome, MiniPlayer } from '@/minclash'\n\nimport Layout from './_layout'\nimport ConnectionsPage from './connections'",
-  },
-  {
-    name: '_routers.tsx: 首页替换为精简首页',
-    file: 'src/pages/_routers.tsx',
-    find: '    Component: HomePage,',
-    replace: '    Component: MinclashHome,',
+      "import { MiniPlayer } from '@/minclash'\n\nimport Layout from './_layout'\nimport ConnectionsPage from './connections'\nimport HomePage from './home'",
   },
   {
     name: '_routers.tsx: 注册 /mini 顶层路由',
     file: 'src/pages/_routers.tsx',
-    find: 'export const router = createBrowserRouter([\n  {\n    path: \'/\',\n    Component: Layout,',
+    find: "export const router = createBrowserRouter([\n  {\n    path: '/',\n    Component: Layout,",
     replace:
       "export const router = createBrowserRouter([\n  {\n    path: '/mini',\n    Component: MiniPlayer,\n  },\n  {\n    path: '/',\n    Component: Layout,",
   },

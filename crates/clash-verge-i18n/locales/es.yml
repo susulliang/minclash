@@ -22,12 +22,12 @@ notifications:
     body: Perfil reactivado.
   appQuit:
     title: A punto de salir
-    body: Clash Verge está a punto de salir.
+    body: Mini Klash está a punto de salir.
   appHidden:
     title: Aplicación oculta
-    body: Clash Verge se está ejecutando en segundo plano.
+    body: Mini Klash se está ejecutando en segundo plano.
   updateReady:
-    title: Clash Verge Update
+    title: Mini Klash Update
     body: A new version (v{version}) has been downloaded and is ready to install.
     installNow: Install Now
     later: Later

@@ -67,7 +67,7 @@ pub async fn build_new_window_at(start_page_override: Option<&str>) -> Result<We
         "main", /* the unique window label */
         tauri::WebviewUrl::App(start_page.into()),
     )
-    .title("Clash Verge")
+    .title("Mini Klash")
     .center()
     .decorations(DEFAULT_DECORATIONS)
     .fullscreen(false)
