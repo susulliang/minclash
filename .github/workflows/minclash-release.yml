@@ -221,7 +221,10 @@ jobs:
           echo "CFBundleIdentifier: $(plutil -extract CFBundleIdentifier raw -o - "$info_plist")"
           echo "LSMinimumSystemVersion: $(plutil -extract LSMinimumSystemVersion raw -o - "$info_plist" 2>/dev/null || echo '(unset)')"
 
-          binary="$app_path/Contents/MacOS/$app_name"
+          # 主可执行文件名以 Info.plist 的 CFBundleExecutable 为准（默认仍为 Cargo bin 名）
+          binary_name="$(plutil -extract CFBundleExecutable raw -o - "$info_plist")"
+          echo "CFBundleExecutable: $binary_name"
+          binary="$app_path/Contents/MacOS/$binary_name"
           if [ ! -f "$binary" ]; then
             echo "::error::Main binary not found: $binary"
             exit 1
