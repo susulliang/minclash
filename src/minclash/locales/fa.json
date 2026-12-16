@@ -1,0 +1,33 @@
+{
+  "miniclash": {
+    "status": {
+      "connected": "متصل",
+      "disconnected": "قطع",
+      "pending": "در حال تغییر…"
+    },
+    "actions": {
+      "connect": "اتصال",
+      "disconnect": "قطع اتصال",
+      "switchNode": "تغییر گره",
+      "openFullUI": "باز کردن رابط کامل",
+      "openMiniPlayer": "بازگشت به کوچک",
+      "addSubscription": "افزودن اشتراک",
+      "retryDelay": "بررسی تأخیر"
+    },
+    "labels": {
+      "currentNode": "گره فعلی",
+      "noNode": "گره انتخاب نشده",
+      "noSubscription": "اشتراکی وجود ندارد",
+      "noSubscriptionHint": "یک اشتراک اضافه کنید تا گربه همراه شما راه بیفتد",
+      "footerHint": "از تنظیمات بالا راست رابط کامل را باز کنید",
+      "traffic": "ترافیک زنده"
+    },
+    "home": {
+      "status": "وضعیت",
+      "node": "گره",
+      "latency": "تأخیر",
+      "addSubscription": "افزودن اشتراک",
+      "noNode": "گره انتخاب نشده"
+    }
+  }
+}

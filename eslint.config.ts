@@ -262,6 +262,12 @@ export default defineConfig([
     rules: ipcBoundaryRules({ allowCommands: true }),
   },
   {
+    // Minclash window switching commands are registered in ipc.rs but are not
+    // part of the generated bindings, so this service module owns the invoke.
+    files: ['src/minclash/services/window.ts'],
+    rules: ipcBoundaryRules({ allowInvoke: true }),
+  },
+  {
     files: ['src/services/bindings.ts'],
     rules: ipcBoundaryRules({ allowCommands: true, allowInvoke: true }),
   },

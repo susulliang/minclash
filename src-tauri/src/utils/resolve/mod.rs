@@ -15,7 +15,7 @@ use crate::{
     core::{auto_backup, lightweight::auto_lightweight_boot},
     feat,
     process::AsyncHandler,
-    utils::{init, server, window_manager::WindowManager},
+    utils::{init, server},
 };
 use clash_verge_logging::{Type, logging, logging_error};
 
@@ -218,7 +218,8 @@ async fn refresh_tray_menu() {
 
 async fn init_window() {
     let is_silent_start = Config::verge().await.data_arc().enable_silent_start.unwrap_or(false);
-    WindowManager::create_window(!is_silent_start).await;
+    // Minclash: only create the mini window at startup
+    crate::minclash::window::create_startup_window(!is_silent_start).await;
 }
 
 #[cfg(target_os = "macos")]

@@ -29,7 +29,9 @@ use winreg::{
 };
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "Clash Verge Auto Launch";
+const RUN_VALUE: &str = "Mini Klash Auto Launch";
+const LEGACY_RUN_VALUE: &str = "Clash Verge Auto Launch";
+const LEGACY_TASK_NAMES: [&str; 2] = ["Clash Verge", "Clash Verge (Admin)"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TaskMode {
@@ -40,8 +42,8 @@ enum TaskMode {
 impl TaskMode {
     const fn name(self) -> &'static str {
         match self {
-            Self::User => "Clash Verge",
-            Self::Admin => "Clash Verge (Admin)",
+            Self::User => "Mini Klash",
+            Self::Admin => "Mini Klash (Admin)",
         }
     }
 
@@ -72,16 +74,16 @@ fn get_startup_dir() -> Result<PathBuf> {
 async fn cleanup_legacy_shortcuts() -> Result<()> {
     let startup_dir = get_startup_dir()?;
     let old_shortcut = startup_dir.join("Clash-Verge.lnk");
-    let new_shortcut = startup_dir.join("Clash Verge.lnk");
+    let legacy_shortcut = startup_dir.join("Clash Verge.lnk");
 
     old_shortcut
         .remove_if_exists()
         .await
         .with_context(|| format!("failed to remove startup shortcut {}", old_shortcut.display()))?;
-    new_shortcut
+    legacy_shortcut
         .remove_if_exists()
         .await
-        .with_context(|| format!("failed to remove startup shortcut {}", new_shortcut.display()))?;
+        .with_context(|| format!("failed to remove startup shortcut {}", legacy_shortcut.display()))?;
     Ok(())
 }
 
@@ -236,6 +238,19 @@ impl ScheduledTasks {
             Err(error) => Err(error).with_context(|| format!("failed to remove the {} task", mode.name())),
         }
     }
+
+    /// Remove tasks registered under the pre-rename Clash Verge names.
+    fn remove_legacy(&self) {
+        for name in LEGACY_TASK_NAMES {
+            match unsafe { self.folder.DeleteTask(&BSTR::from(name), 0) } {
+                Ok(()) => logging!(info, Type::Setup, "Removed legacy auto-launch task {name}"),
+                Err(error) if task_missing(&error) => (),
+                Err(error) => {
+                    logging!(warn, Type::Setup, "Failed to remove legacy auto-launch task {name}: {error}");
+                }
+            }
+        }
+    }
 }
 
 fn task_missing(error: &WindowsError) -> bool {
@@ -260,25 +275,30 @@ fn write_startup_entry(exe: &Path) -> Result<()> {
 
 fn startup_entry_for_removal() -> Result<Option<RegKey>> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let entry = hkcu
+    let has_entry = hkcu
         .open_subkey_with_flags(RUN_KEY, KEY_QUERY_VALUE)
-        .and_then(|key| key.get_raw_value(RUN_VALUE));
-    match entry {
-        Ok(_) => hkcu
-            .open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE)
-            .map(Some)
-            .context("failed to open the current user's Run key for cleanup"),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).context("failed to inspect the per-user startup entry"),
+        .map(|key| {
+            [RUN_VALUE, LEGACY_RUN_VALUE]
+                .iter()
+                .any(|value| key.get_raw_value(value).is_ok())
+        })
+        .unwrap_or(false);
+    if !has_entry {
+        return Ok(None);
     }
+    hkcu.open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE)
+        .map(Some)
+        .context("failed to open the current user's Run key for cleanup")
 }
 
 fn remove_startup_entry(key: Option<RegKey>) -> Result<()> {
     if let Some(key) = key {
-        match key.delete_value(RUN_VALUE) {
-            Ok(()) => (),
-            Err(error) if error.kind() == ErrorKind::NotFound => (),
-            Err(error) => return Err(error).context("failed to remove the per-user startup entry"),
+        for value in [RUN_VALUE, LEGACY_RUN_VALUE] {
+            match key.delete_value(value) {
+                Ok(()) => (),
+                Err(error) if error.kind() == ErrorKind::NotFound => (),
+                Err(error) => return Err(error).context("failed to remove the per-user startup entry"),
+            }
         }
     }
     Ok(())
@@ -335,6 +355,7 @@ fn enable_auto_launch(
         }
         return Err(error);
     }
+    tasks.remove_legacy();
     logging!(info, Type::Setup, "Registered the {} auto-launch task", mode.name());
     Ok(())
 }
@@ -343,7 +364,7 @@ fn configure_auto_launch(enabled: bool, mode: TaskMode) -> Result<()> {
     let tasks = ScheduledTasks::connect()?;
     let admin_task = tasks.owner(TaskMode::Admin)?;
     if mode == TaskMode::User && admin_task == TaskOwner::CurrentUser {
-        bail!("run Clash Verge as administrator to manage its existing elevated auto-launch task");
+        bail!("run Mini Klash as administrator to manage its existing elevated auto-launch task");
     }
     let user_task = tasks.owner(TaskMode::User)?;
     if enabled {
@@ -357,7 +378,9 @@ fn configure_auto_launch(enabled: bool, mode: TaskMode) -> Result<()> {
     if user_task == TaskOwner::CurrentUser {
         tasks.remove(TaskMode::User)?;
     }
-    remove_startup_entry(fallback)
+    remove_startup_entry(fallback)?;
+    tasks.remove_legacy();
+    Ok(())
 }
 
 pub async fn set_auto_launch(enabled: bool, is_admin: bool) -> Result<()> {
@@ -369,7 +392,7 @@ pub async fn set_auto_launch(enabled: bool, is_admin: bool) -> Result<()> {
                 .downcast_ref::<WindowsError>()
                 .is_some_and(|error| error.code() == E_ACCESSDENIED)
         {
-            error.context("run Clash Verge as administrator to manage its scheduled auto-launch tasks")
+            error.context("run Mini Klash as administrator to manage its scheduled auto-launch tasks")
         } else {
             error
         }

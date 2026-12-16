@@ -45,11 +45,17 @@ fn restore_default_size_if_needed(window: &WebviewWindow) {
 }
 
 pub async fn build_new_window() -> Result<WebviewWindow, String> {
+    build_new_window_at(None).await
+}
+
+/// Build a new WebView window with an optional start route (used by Minclash).
+pub async fn build_new_window_at(start_page_override: Option<&str>) -> Result<WebviewWindow, String> {
     let app_handle = handle::Handle::app_handle();
 
     let config = Config::verge().await;
     let latest = config.latest_arc();
-    let start_page = latest.start_page.as_deref().unwrap_or("/");
+    let configured_page = latest.start_page.as_deref().unwrap_or("/");
+    let start_page = start_page_override.unwrap_or(configured_page);
     let initial_theme_mode = match latest.theme_mode.as_deref() {
         Some("dark") => "dark",
         Some("light") => "light",
@@ -81,7 +87,7 @@ pub async fn build_new_window() -> Result<WebviewWindow, String> {
         "main", /* the unique window label */
         tauri::WebviewUrl::App(start_page.into()),
     )
-    .title("Clash Verge")
+    .title("Mini Klash")
     .center()
     .decorations(DEFAULT_DECORATIONS)
     .fullscreen(false)

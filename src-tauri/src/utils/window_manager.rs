@@ -86,6 +86,9 @@ impl WindowManager {
             return WindowOperationResult::NoAction;
         }
 
+        // Minclash: close the mini window to avoid two windows at once
+        crate::minclash::window::close_mini_window();
+
         logging!(debug, Type::Window, "开始智能显示主窗口");
         logging!(debug, Type::Window, "{}", Self::get_window_status_info());
 

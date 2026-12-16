@@ -1,0 +1,33 @@
+{
+  "miniclash": {
+    "status": {
+      "connected": "Bağlı",
+      "disconnected": "Bağlı değil",
+      "pending": "Geçiş yapılıyor…"
+    },
+    "actions": {
+      "connect": "Bağlan",
+      "disconnect": "Bağlantıyı kes",
+      "switchNode": "Düğüm değiştir",
+      "openFullUI": "Tam arayüzü aç",
+      "openMiniPlayer": "Miniye dön",
+      "addSubscription": "Abonelik ekle",
+      "retryDelay": "Gecikmeyi ölç"
+    },
+    "labels": {
+      "currentNode": "Geçerli düğüm",
+      "noNode": "Düğüm seçilmedi",
+      "noSubscription": "Henüz abonelik yok",
+      "noSubscriptionHint": "Bir abonelik ekle, kedi seninle yola çıksın",
+      "footerHint": "Sağ üstteki ayarlarla tam arayüzü aç",
+      "traffic": "Canlı trafik"
+    },
+    "home": {
+      "status": "Durum",
+      "node": "Düğüm",
+      "latency": "Gecikme",
+      "addSubscription": "Abonelik ekle",
+      "noNode": "Düğüm seçilmedi"
+    }
+  }
+}

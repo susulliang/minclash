@@ -9,6 +9,7 @@ import SettingSystem from '@/components/setting/setting-system'
 import SettingVergeAdvanced from '@/components/setting/setting-verge-advanced'
 import SettingVergeBasic from '@/components/setting/setting-verge-basic'
 import { SettingsSearch } from '@/components/setting/settings-search'
+import { MinclashSettingsCard } from '@/minclash'
 import { showNotice } from '@/services/notice-service'
 import { useThemeMode } from '@/services/states'
 import { openExternalUrl } from '@/utils/open-external-url'
@@ -95,6 +96,15 @@ const SettingPage = () => {
             sx={{ display: hidden ? 'none' : undefined }}
           >
             <Grid size={6}>
+              <Box
+                sx={{
+                  borderRadius: 2,
+                  marginBottom: 1.5,
+                  backgroundColor: isDark ? '#282a36' : '#ffffff',
+                }}
+              >
+                <MinclashSettingsCard />
+              </Box>
               <Box
                 sx={{
                   borderRadius: 2,

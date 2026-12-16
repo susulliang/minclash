@@ -12,10 +12,10 @@ notifications:
     'off': O proxy do sistema foi desativado.
   systemProxyFailed:
     title: Proxy do sistema
-    body: Não foi possível definir o proxy do sistema. Abra o Clash Verge para ver o motivo.
+    body: Não foi possível definir o proxy do sistema. Abra o Mini Klash para ver o motivo.
   systemProxyGuardStopped:
     title: Proteção do proxy do sistema
-    body: A proteção parou após várias falhas de execução. Abra o Clash Verge para ver o motivo.
+    body: A proteção parou após várias falhas de execução. Abra o Mini Klash para ver o motivo.
   tunModeToggled:
     title: Modo TUN
     'on': O modo TUN foi ativado.
@@ -28,7 +28,7 @@ notifications:
     body: Perfil reativado.
   appQuit:
     title: Prestes a sair
-    body: O Clash Verge está prestes a sair.
+    body: O Mini Klash está prestes a sair.
 service:
   adminInstallPrompt: A instalação do serviço do Clash Verge requer privilégios de administrador.
   adminUninstallPrompt: A desinstalação do serviço do Clash Verge requer privilégios de administrador.
@@ -78,7 +78,7 @@ tray:
   coreLog: Log do núcleo
   restartClash: Reiniciar o núcleo do Clash
   restartApp: Reiniciar o aplicativo
-  vergeVersion: Versão do Verge
+  vergeVersion: Versão do Mini Klash
   more: Mais
   exit: Sair
   tooltip:

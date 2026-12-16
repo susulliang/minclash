@@ -16,6 +16,7 @@ import {
 import { useI18n } from '@/hooks/use-i18n'
 import { useVerge } from '@/hooks/use-verge'
 import { useWindowDecorations } from '@/hooks/use-window'
+import { MinclashMiniButton } from '@/minclash'
 import { useEventBus } from '@/services/bus'
 import { handleNoticeMessage } from '@/services/notice-handlers'
 import { useThemeMode } from '@/services/states'
@@ -191,7 +192,9 @@ const Layout = () => {
           <LayoutSidebar isDark={isDark} isCollapsed={navCollapsed} />
 
           <div className="layout-content__right">
-            <div className="the-bar"></div>
+            <div className="the-bar">
+              <MinclashMiniButton />
+            </div>
             <div className="the-content">
               <BaseErrorBoundary>
                 <Outlet />

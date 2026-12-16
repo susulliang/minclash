@@ -1,0 +1,382 @@
+name: Minclash Release
+
+# Minclash 独立发布流水线（不改动上游 release.yml）
+# 仅构建两个目标：
+#   - macOS arm64   : aarch64-apple-darwin
+#   - Windows x64   : x86_64-pc-windows-msvc
+# 由 minclash-vX.Y.Z[.N] 形式的 tag 触发：创建或更新 GitHub Release 并上传两个平台的安装包。
+# 使用自定义前缀而非 v*.*.*，避免同时命中上游 release.yml 的 tag 过滤。
+# macOS 使用 ad-hoc 签名（signingIdentity: "-"），无开发者证书时也能正常打开 DMG；
+# 构建后会执行 codesign --verify --deep --strict 与 hdiutil verify 自检。
+# 缺少 updater 私钥时照常产出安装包（自动关闭 updater 产物生成）。
+
+on:
+  push:
+    tags:
+      - 'minclash-v*'
+
+permissions:
+  contents: write
+
+env:
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: short
+  HUSKY: 0
+
+concurrency:
+  group: minclash-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare Release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      base_version: ${{ steps.meta.outputs.base_version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      upstream_version: ${{ steps.meta.outputs.upstream_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Resolve tag and version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          echo "Current tag: $TAG"
+
+          # 只接受 minclash-vX.Y.Z 或 minclash-vX.Y.Z.N
+          if [[ ! "$TAG" =~ ^minclash-v([0-9]+\.[0-9]+\.[0-9]+)(\.[0-9]+)?$ ]]; then
+            echo "::error::Tag $TAG does not follow the minclash-vX.Y.Z[.N] convention."
+            exit 1
+          fi
+
+          # 基线版本必须是三段式，且与 package.json / tauri.conf.json / Cargo.toml 一致
+          BASE_VERSION="${BASH_REMATCH[1]}"
+          BUILD_SUFFIX="${BASH_REMATCH[2]}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          TAURI_VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          if [[ "$BASE_VERSION" != "$PKG_VERSION" ]]; then
+            echo "::error::Tag base version $BASE_VERSION does not match package.json version $PKG_VERSION."
+            exit 1
+          fi
+          if [[ "$BASE_VERSION" != "$TAURI_VERSION" ]]; then
+            echo "::error::Tag base version $BASE_VERSION does not match tauri.conf.json version $TAURI_VERSION."
+            exit 1
+          fi
+          if [[ "$BASE_VERSION" != "$CARGO_VERSION" ]]; then
+            echo "::error::Tag base version $BASE_VERSION does not match Cargo.toml version $CARGO_VERSION."
+            exit 1
+          fi
+
+          UPSTREAM_VERSION="$(sed -n "s/.*CLASH_VERGE_VERSION = '\(.*\)'/\1/p" src/minclash/version.ts | head -n 1)"
+          if [[ -z "$UPSTREAM_VERSION" ]]; then
+            echo "::error::Could not resolve the upstream Clash Verge version from src/minclash/version.ts."
+            exit 1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#minclash-v}" >> "$GITHUB_OUTPUT"
+          echo "base_version=$BASE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "upstream_version=$UPSTREAM_VERSION" >> "$GITHUB_OUTPUT"
+
+          # 带第 4 段序号（X.Y.Z.N）视为预发布构建
+          if [[ -n "$BUILD_SUFFIX" ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          BASE_VERSION: ${{ steps.meta.outputs.base_version }}
+          UPSTREAM_VERSION: ${{ steps.meta.outputs.upstream_version }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cat > release-notes.md <<EOF
+          Mini Klash $VERSION（基于 Clash Verge Rev $UPSTREAM_VERSION）
+
+          ## 产物
+
+          - macOS arm64: \`Mini Klash_${BASE_VERSION}_aarch64.dmg\`
+          - Windows x64: \`Mini Klash_${BASE_VERSION}_x64-setup.exe\`
+
+          ## 说明
+
+          - Mini Klash 版本 $VERSION，上游 Clash Verge Rev 基线 $UPSTREAM_VERSION。
+          - 仅构建 macOS arm64 与 Windows x64 两个目标。
+          - macOS 安装包使用 ad-hoc 签名（未公证），首次打开需在「系统设置 → 隐私与安全性」中允许。
+          - 未提供 updater 私钥时，不生成 updater 更新包。
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, updating."
+            gh release edit "$TAG" \
+              --title "Mini Klash $VERSION" \
+              --notes-file release-notes.md \
+              --prerelease="$PRERELEASE"
+          else
+            echo "Creating release $TAG."
+            gh release create "$TAG" \
+              --title "Mini Klash $VERSION" \
+              --notes-file release-notes.md \
+              --prerelease="$PRERELEASE" \
+              --verify-tag
+          fi
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: [prepare]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            apple_signing_identity: '-'
+          - name: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            apple_signing_identity: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: 'v1-rust'
+          key: 'rust-minclash-${{ matrix.os }}-${{ matrix.target }}'
+          workspaces: |
+            . -> target
+
+      - name: Install Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+
+      - name: Install frontend dependencies
+        run: pnpm i
+
+      - name: Prepare sidecar and resources
+        run: pnpm run prebuild ${{ matrix.target }}
+
+      - name: Configure updater artifacts
+        shell: bash
+        env:
+          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TAURI_PRIVATE_KEY" ]; then
+            echo "Updater signing key detected, keeping bundle.createUpdaterArtifacts."
+            exit 0
+          fi
+          echo "No updater signing key, disabling bundle.createUpdaterArtifacts."
+          node -e "
+            const fs = require('fs')
+            const file = 'src-tauri/tauri.conf.json'
+            const conf = JSON.parse(fs.readFileSync(file, 'utf8'))
+            conf.bundle.createUpdaterArtifacts = false
+            fs.writeFileSync(file, JSON.stringify(conf, null, 2) + '\n')
+          "
+          git --no-pager diff --stat src-tauri/tauri.conf.json
+
+      - name: Build bundles
+        env:
+          NODE_OPTIONS: '--max_old_space_size=4096'
+          # macOS 无证书时使用 ad-hoc 签名；Tauri 会在生成 DMG 之前对 .app 签名
+          APPLE_SIGNING_IDENTITY: ${{ matrix.apple_signing_identity }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
+        run: pnpm build --target ${{ matrix.target }}
+
+      - name: Verify macOS bundle signature and name
+        if: matrix.target == 'aarch64-apple-darwin'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          app_path="$(find "target/$TARGET/release/bundle/macos" -maxdepth 1 -name '*.app' -type d | head -n 1)"
+          if [ -z "$app_path" ]; then
+            echo "::error::macOS .app bundle not found."
+            exit 1
+          fi
+
+          app_name="$(basename "$app_path" .app)"
+          echo "App bundle: $app_path"
+          if [ "$app_name" != "Mini Klash" ]; then
+            echo "::error::Unexpected app name: $app_name (expected Mini Klash)."
+            exit 1
+          fi
+
+          info_plist="$app_path/Contents/Info.plist"
+          echo "CFBundleName: $(plutil -extract CFBundleName raw -o - "$info_plist")"
+          echo "CFBundleDisplayName: $(plutil -extract CFBundleDisplayName raw -o - "$info_plist" 2>/dev/null || echo '(unset)')"
+          echo "CFBundleIdentifier: $(plutil -extract CFBundleIdentifier raw -o - "$info_plist")"
+          echo "LSMinimumSystemVersion: $(plutil -extract LSMinimumSystemVersion raw -o - "$info_plist" 2>/dev/null || echo '(unset)')"
+          bundle_version="$(plutil -extract CFBundleShortVersionString raw -o - "$info_plist")"
+          echo "CFBundleShortVersionString: $bundle_version"
+          if [ "$bundle_version" != "$VERSION" ]; then
+            echo "::error::Bundle version $bundle_version does not match release version $VERSION."
+            exit 1
+          fi
+
+          # 主可执行文件名以 Info.plist 的 CFBundleExecutable 为准（默认仍为 Cargo bin 名）
+          binary_name="$(plutil -extract CFBundleExecutable raw -o - "$info_plist")"
+          echo "CFBundleExecutable: $binary_name"
+          binary="$app_path/Contents/MacOS/$binary_name"
+          if [ ! -f "$binary" ]; then
+            echo "::error::Main binary not found: $binary"
+            exit 1
+          fi
+          lipo -info "$binary"
+          lipo -info "$binary" | grep -q 'arm64' || {
+            echo "::error::Main binary is not arm64."
+            exit 1
+          }
+
+          # 签名必须存在且完整；ad-hoc 签名也会输出 Signature=adhoc
+          codesign -dv --verbose=4 "$app_path" 2>&1 | tee "$RUNNER_TEMP/codesign-app.txt"
+          codesign --verify --deep --strict --verbose=4 "$app_path"
+
+          dmg_path="$(find "target/$TARGET/release/bundle/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)"
+          if [ -z "$dmg_path" ]; then
+            echo "::error::macOS DMG not found."
+            exit 1
+          fi
+          echo "DMG: $dmg_path"
+          case "$(basename "$dmg_path")" in
+            "Mini Klash_"*) ;;
+            *)
+              echo "::error::Unexpected DMG name: $(basename "$dmg_path")"
+              exit 1
+              ;;
+          esac
+          hdiutil verify "$dmg_path"
+
+          # 挂载 DMG 校验其中 .app 的签名，确保签名发生在打包 DMG 之前
+          mount_point="$(mktemp -d)"
+          cleanup() {
+            hdiutil detach "$mount_point" -quiet || true
+            rmdir "$mount_point" || true
+          }
+          trap cleanup EXIT
+          hdiutil attach "$dmg_path" -nobrowse -readonly -mountpoint "$mount_point"
+          inner_app="$mount_point/$app_name.app"
+          if [ ! -d "$inner_app" ]; then
+            echo "::error::App bundle not found inside DMG: $inner_app"
+            exit 1
+          fi
+          codesign --verify --deep --strict --verbose=4 "$inner_app"
+          echo "DMG app signature verified: $inner_app"
+
+      - name: Verify Windows bundle name and version
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $releaseDir = "target/$env:TARGET/release"
+          $candidates = @(
+            (Join-Path $releaseDir 'Mini Klash.exe'),
+            (Join-Path $releaseDir 'clash-verge.exe')
+          ) | Where-Object { Test-Path $_ }
+
+          if (-not $candidates) {
+            throw "Main executable not found under $releaseDir"
+          }
+
+          $appExe = Get-Item $candidates[0]
+          $appInfo = $appExe.VersionInfo
+          Write-Host "Main executable: $($appExe.FullName)"
+          Write-Host "ProductName: $($appInfo.ProductName)"
+          Write-Host "FileDescription: $($appInfo.FileDescription)"
+          Write-Host "ProductVersion: $($appInfo.ProductVersion)"
+
+          if ($appInfo.ProductName -ne 'Mini Klash') {
+            throw "Unexpected main executable ProductName: $($appInfo.ProductName)"
+          }
+          if ($appInfo.FileDescription -ne 'Mini Klash') {
+            throw "Unexpected main executable FileDescription: $($appInfo.FileDescription)"
+          }
+
+          $installer = Get-ChildItem "target/$env:TARGET/release/bundle/nsis" -Filter '*.exe' |
+            Select-Object -First 1
+          if (-not $installer) {
+            throw "NSIS installer not found."
+          }
+          Write-Host "Installer: $($installer.Name)"
+          $installerInfo = $installer.VersionInfo
+          Write-Host "Installer ProductName: $($installerInfo.ProductName)"
+          Write-Host "Installer FileDescription: $($installerInfo.FileDescription)"
+
+          $expectedBaseName = "Mini Klash_$($env:VERSION)_x64-setup"
+          if ($installer.BaseName -ne $expectedBaseName) {
+            throw "Unexpected installer name: $($installer.BaseName) (expected $expectedBaseName)"
+          }
+          if ($installerInfo.ProductName -ne 'Mini Klash') {
+            throw "Unexpected installer ProductName: $($installerInfo.ProductName)"
+          }
+          if ($installerInfo.FileDescription -ne 'Mini Klash') {
+            throw "Unexpected installer FileDescription: $($installerInfo.FileDescription)"
+          }
+
+      - name: Upload bundles to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          files=(
+            target/"$TARGET"/release/bundle/dmg/*.dmg
+            target/"$TARGET"/release/bundle/nsis/*.exe
+          )
+
+          found=()
+          for path in "${files[@]}"; do
+            if [ -f "$path" ]; then
+              found+=("$path")
+            fi
+          done
+
+          if [ ${#found[@]} -eq 0 ]; then
+            echo "::error::No bundle artifacts found for target $TARGET."
+            exit 1
+          fi
+
+          printf 'Uploading: %s\n' "${found[@]}"
+          gh release upload "$TAG" "${found[@]}" --clobber
