@@ -321,12 +321,14 @@ jobs:
             }
           }
 
-          $appExe = foreach ($dir in $releaseDirs) {
+          $appCandidates = @()
+          foreach ($dir in $releaseDirs) {
             if (Test-Path -LiteralPath $dir) {
-              Get-ChildItem -LiteralPath $dir -Filter '*.exe' |
-                Where-Object { $_.Name -in @('Mini Klash.exe', 'clash-verge.exe') }
+              $appCandidates += @(Get-ChildItem -LiteralPath $dir -Filter '*.exe' |
+                Where-Object { $_.Name -in @('Mini Klash.exe', 'clash-verge.exe') })
             }
-          } | Select-Object -First 1
+          }
+          $appExe = $appCandidates | Select-Object -First 1
           if (-not $appExe) {
             Write-Host "Falling back to recursive search under target/"
             $appExe = Get-ChildItem -LiteralPath (Join-Path $workspace 'target') -Recurse -File -Filter 'Mini Klash.exe' |
@@ -350,9 +352,14 @@ jobs:
             throw "Unexpected main executable FileDescription: $($appInfo.FileDescription)"
           }
 
-          $nsisDir = foreach ($dir in $releaseDirs) {
-            Join-Path (Split-Path -Parent $dir) "release/bundle/nsis"
-          } | Select-Object -Unique | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          $nsisDirs = @()
+          foreach ($dir in $releaseDirs) {
+            $candidate = Join-Path (Split-Path -Parent $dir) "release/bundle/nsis"
+            if ((Test-Path -LiteralPath $candidate) -and ($nsisDirs -notcontains $candidate)) {
+              $nsisDirs += $candidate
+            }
+          }
+          $nsisDir = $nsisDirs | Select-Object -First 1
           $installer = $null
           if ($nsisDir) {
             Write-Host "NSIS dir: $nsisDir"
