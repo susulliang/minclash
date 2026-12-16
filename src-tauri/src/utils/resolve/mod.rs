@@ -23,7 +23,7 @@ use clash_verge_logging::{Type, logging, logging_error};
 pub mod dns;
 mod scheme;
 pub(crate) mod window;
-mod window_script;
+pub(crate) mod window_script;
 
 static RESOLVE_DONE: AtomicBool = AtomicBool::new(false);
 

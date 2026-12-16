@@ -139,6 +139,12 @@ const patches = [
       '            cmd::check_media_unlock_item,\n            // Minclash mini/main window switching\n            crate::minclash::window::minclash_open_main_window,\n            crate::minclash::window::minclash_open_mini_window,\n        ])',
   },
   {
+    name: 'resolve/mod.rs: expose the window script helper to Minclash',
+    file: 'src-tauri/src/utils/resolve/mod.rs',
+    find: 'mod window_script;',
+    replace: 'pub(crate) mod window_script;',
+  },
+  {
     name: 'resolve/mod.rs: start with the mini window',
     file: 'src-tauri/src/utils/resolve/mod.rs',
     find: '    WindowManager::create_window(!is_silent_start).await;',
