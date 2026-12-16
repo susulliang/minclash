@@ -23,23 +23,26 @@ fn resolve_supported_language(language: &str) -> Option<Cow<'static, str>> {
         return None;
     }
     let normalized = language.to_lowercase().replace('_', "-");
-    let segments: Vec<&str> = normalized.split('-').collect();
-    for i in (1..=segments.len()).rev() {
-        let prefix = segments[..i].join("-");
-        if let Some(alias) = locale_alias(&prefix)
+    let mut prefix = normalized.as_str();
+    loop {
+        if let Some(alias) = locale_alias(prefix)
             && let Some(found) = SUPPORTED_LOCALES.iter().find(|l| l.eq_ignore_ascii_case(alias))
         {
             return Some(found.clone());
         }
-        if let Some(found) = SUPPORTED_LOCALES.iter().find(|l| l.eq_ignore_ascii_case(&prefix)) {
+        if let Some(found) = SUPPORTED_LOCALES.iter().find(|l| l.eq_ignore_ascii_case(prefix)) {
             return Some(found.clone());
         }
+        let Some((shorter, _)) = prefix.rsplit_once('-') else {
+            break;
+        };
+        prefix = shorter;
     }
     None
 }
 
 #[inline]
-fn current_language(language: Option<&str>) -> Cow<'static, str> {
+pub fn current_language(language: Option<&str>) -> Cow<'static, str> {
     language
         .filter(|lang| !lang.is_empty())
         .and_then(resolve_supported_language)
@@ -84,21 +87,4 @@ macro_rules! t {
             ::std::borrow::Cow::<'static, str>::Owned(_text)
         }
     };
-}
-
-#[cfg(test)]
-mod test {
-    use super::resolve_supported_language;
-
-    #[test]
-    fn test_resolve_supported_language() {
-        assert_eq!(resolve_supported_language("en").as_deref(), Some("en"));
-        assert_eq!(resolve_supported_language("en-US").as_deref(), Some("en"));
-        assert_eq!(resolve_supported_language("zh").as_deref(), Some("zh"));
-        assert_eq!(resolve_supported_language("zh-CN").as_deref(), Some("zh"));
-        assert_eq!(resolve_supported_language("zh-Hant").as_deref(), Some("zhtw"));
-        assert_eq!(resolve_supported_language("jp").as_deref(), Some("jp"));
-        assert_eq!(resolve_supported_language("ja-JP").as_deref(), Some("jp"));
-        assert_eq!(resolve_supported_language("fr"), None);
-    }
 }

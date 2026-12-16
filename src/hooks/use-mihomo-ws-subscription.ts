@@ -1,12 +1,12 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useLocalStorage } from 'foxact/use-local-storage'
-import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
-import { type Message, type MihomoWebSocket } from 'tauri-plugin-mihomo-api'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { MihomoWebSocket } from 'tauri-plugin-mihomo-api'
 
-export const RECONNECT_DELAY_MS = 1000
+import { setCacheData, useQuery } from '@/services/query-client'
+
+const RECONNECT_DELAY_MS = 1000
 
 interface SharedSubscriptionOwner {
-  handleMessage: (data: string) => void
+  handleMessage: (data: object) => void
   onConnected?: (ws: MihomoWebSocket) => Promise<void> | void
   cleanup?: () => void
   isMounted: () => boolean
@@ -17,7 +17,6 @@ interface SharedSubscriptionEntry {
   ws: MihomoWebSocket | null
   reconnectTimer: ReturnType<typeof setTimeout> | null
   connecting: boolean
-  refHolders: Set<MutableRefObject<MihomoWebSocket | null>>
   owners: Set<SharedSubscriptionOwner>
   activeOwner: SharedSubscriptionOwner | null
   closed: boolean
@@ -26,11 +25,14 @@ interface SharedSubscriptionEntry {
 }
 
 const sharedSubscriptions = new Map<string, SharedSubscriptionEntry>()
+const subscriptionSnapshots = new Map<string, unknown>()
 
-const syncSharedWsRefs = (entry: SharedSubscriptionEntry) => {
-  entry.refHolders.forEach((ref) => {
-    ref.current = entry.ws
-  })
+const getSubscriptionSnapshot = <T>(key: string) =>
+  subscriptionSnapshots.get(key) as T | undefined
+
+const writeSubscriptionSnapshot = <T>(key: string, data: T) => {
+  subscriptionSnapshots.set(key, data)
+  void setCacheData<T>([key], data)
 }
 
 const pickActiveOwner = (entry: SharedSubscriptionEntry) => {
@@ -52,7 +54,6 @@ const closeSharedSocket = async (entry: SharedSubscriptionEntry) => {
   if (!ws) return
 
   entry.ws = null
-  syncSharedWsRefs(entry)
   await ws.close()
 }
 
@@ -64,7 +65,6 @@ const createSharedSubscriptionEntry = (
     ws: null,
     reconnectTimer: null,
     connecting: false,
-    refHolders: new Set(),
     owners: new Set(),
     activeOwner: null,
     closed: false,
@@ -91,26 +91,24 @@ const createSharedSubscriptionEntry = (
       }
 
       entry.ws = ws
-      syncSharedWsRefs(entry)
       clearReconnectTimer()
-
-      const owner = pickActiveOwner(entry)
-      if (owner?.onConnected) {
-        await owner.onConnected(ws)
-        if (entry.closed) {
-          await ws.close()
-          return
+      ws.addErrorListener((error) => {
+        if (entry.ws === ws && error.startsWith('Websocket error')) {
+          void entry.scheduleReconnect()
         }
-      }
-
-      ws.addListener((msg: Message) => {
-        if (msg.type !== 'Text') return
-        const activeOwner = pickActiveOwner(entry)
-        if (!activeOwner) return
-
-        activeOwner.handleMessage(msg.data)
       })
-    } catch (ignoreError) {
+
+      if (entry.ws !== ws) return
+      const startListening = () => {
+        if (entry.ws !== ws) return
+        ws.addListener((data) => {
+          if (entry.ws === ws) pickActiveOwner(entry)?.handleMessage(data)
+        })
+      }
+      const ready = pickActiveOwner(entry)?.onConnected?.(ws)
+      if (ready) void ready.then(startListening, startListening)
+      else startListening()
+    } catch {
       if (!entry.closed && !entry.ws) {
         clearReconnectTimer()
         entry.reconnectTimer = setTimeout(entry.connectWs, RECONNECT_DELAY_MS)
@@ -133,33 +131,30 @@ const createSharedSubscriptionEntry = (
   return entry
 }
 
+type Updater<T> = (current?: T) => T
+
 /**
- * Mirrors SWR's MutatorCallback: consumers can pass either a plain value or a
- * functional updater `(current?: T) => T`.  The functional form is resolved
- * against the current cache entry before calling `queryClient.setQueryData`.
+ * Pass either a plain value or a functional updater; the updater is resolved
+ * against the current subscription snapshot before the cache is written.
  */
-type NextFn<T> = (
-  error?: any,
-  data?: T | ((current?: T) => T | undefined),
-) => void
+type NextFn<T> = (data: T | Updater<T>) => void
 
 interface HandlerContext<T> {
   next: NextFn<T>
-  scheduleReconnect: () => Promise<void>
   isMounted: () => boolean
+  isCurrentSocket: (ws: MihomoWebSocket) => boolean
 }
 
-interface HandlerResult {
-  handleMessage: (data: string) => void
+interface HandlerResult<Frame extends object> {
+  handleMessage: (data: Readonly<Frame>) => void
   onConnected?: (ws: MihomoWebSocket) => Promise<void> | void
   cleanup?: () => void
 }
 
-interface UseMihomoWsSubscriptionOptions<T> {
-  storageKey: string
-  buildSubscriptKey: (date: number) => string | null
+interface UseMihomoWsSubscriptionOptions<T, Frame extends object> {
+  subscriptionKey: string | null
   fallbackData: T
-  connect: () => Promise<MihomoWebSocket>
+  connect: () => Promise<MihomoWebSocket<Frame>>
   /**
    * When > 0, coalesce rapid WebSocket messages by wrapping the `next`
    * function passed to `setupHandlers`.  Only the most recent value is
@@ -169,25 +164,18 @@ interface UseMihomoWsSubscriptionOptions<T> {
    * when the window is backgrounded or minimized.
    */
   throttleMs?: number
-  setupHandlers: (ctx: HandlerContext<T>) => HandlerResult
+  setupHandlers: (ctx: HandlerContext<T>) => HandlerResult<Frame>
 }
 
-export const useMihomoWsSubscription = <T>(
-  options: UseMihomoWsSubscriptionOptions<T>,
+export const useMihomoWsSubscription = <T, Frame extends object>(
+  options: UseMihomoWsSubscriptionOptions<T, Frame>,
 ) => {
-  const {
-    storageKey,
-    buildSubscriptKey,
-    fallbackData,
-    connect,
-    throttleMs,
-    setupHandlers,
-  } = options
+  const { subscriptionKey, fallbackData, connect, throttleMs, setupHandlers } =
+    options
 
-  // eslint-disable-next-line @eslint-react/purity
-  const [date, setDate] = useLocalStorage(storageKey, Date.now())
-  const subscriptKey = buildSubscriptKey(date)
-  const subscriptionCacheKey = subscriptKey ? `$sub$${subscriptKey}` : null
+  const subscriptionCacheKey = subscriptionKey
+    ? `$sub$${subscriptionKey}`
+    : null
   const lastSubscriptionCacheKeyRef = useRef<string | null>(null)
   if (subscriptionCacheKey) {
     lastSubscriptionCacheKeyRef.current = subscriptionCacheKey
@@ -195,34 +183,18 @@ export const useMihomoWsSubscription = <T>(
   const responseCacheKey =
     subscriptionCacheKey ?? lastSubscriptionCacheKeyRef.current
 
-  const queryClient = useQueryClient()
-
-  const wsRef = useRef<MihomoWebSocket | null>(null)
-
-  const resolveNextData = useCallback(
-    (
-      data: T | ((current?: T) => T | undefined) | undefined,
-      cacheKey: string,
-    ): T => {
-      if (typeof data === 'function') {
-        const updater = data as (current?: T) => T | undefined
-        const current = queryClient.getQueryData<T>([cacheKey])
-        return updater(current) ?? fallbackData
-      }
-      return data ?? fallbackData
-    },
-    [queryClient, fallbackData],
-  )
+  // Bumping the epoch re-runs the subscription effect, rebuilding the shared
+  // entry (and its captured `connect`/handler closures) under the same key.
+  const [refreshEpoch, setRefreshEpoch] = useState(0)
 
   const response = useQuery<T>({
     queryKey: responseCacheKey ? [responseCacheKey] : ['$sub$__disabled__'],
     queryFn: () =>
-      queryClient.getQueryData<T>([responseCacheKey!]) ?? fallbackData,
+      getSubscriptionSnapshot<T>(responseCacheKey!) ?? fallbackData,
     initialData: () =>
-      queryClient.getQueryData<T>([responseCacheKey ?? '$sub$__disabled__']) ??
+      getSubscriptionSnapshot<T>(responseCacheKey ?? '$sub$__disabled__') ??
       fallbackData,
     staleTime: Infinity,
-    gcTime: 30_000,
     enabled: subscriptionCacheKey !== null,
   })
 
@@ -237,50 +209,39 @@ export const useMihomoWsSubscription = <T>(
     }
 
     entry.refs += 1
-    entry.refHolders.add(wsRef)
-    wsRef.current = entry.ws
 
     let throttleCleanup: (() => void) | undefined
     let wrappedNext: NextFn<T>
 
-    const baseNext: NextFn<T> = (error, data) => {
-      if (error !== undefined && error !== null) {
-        return
-      }
-      if (data === undefined) return
-      const resolved = resolveNextData(data, subscriptionCacheKey)
-      queryClient.setQueryData<T>([subscriptionCacheKey], resolved)
+    const baseNext: NextFn<T> = (data) => {
+      const resolved =
+        typeof data === 'function'
+          ? (data as Updater<T>)(
+              getSubscriptionSnapshot<T>(subscriptionCacheKey),
+            )
+          : (data as T)
+      writeSubscriptionSnapshot(subscriptionCacheKey, resolved)
     }
 
     if (throttleMs && throttleMs > 0) {
-      let pendingData: T | ((current?: T) => T | undefined) | undefined
-      let hasPending = false
+      let pendingData: T | Updater<T> | undefined
       let timerId: ReturnType<typeof setTimeout> | null = null
 
       const flush = () => {
         timerId = null
-        if (hasPending) {
+        if (pendingData !== undefined) {
           const data = pendingData
           pendingData = undefined
-          hasPending = false
-          baseNext(undefined, data)
+          baseNext(data)
         }
       }
 
-      wrappedNext = (
-        error?: any,
-        data?: T | ((current?: T) => T | undefined),
-      ) => {
-        if (error !== undefined && error !== null) {
-          baseNext(error, data)
-          return
-        }
+      wrappedNext = (data) => {
         if (!timerId) {
-          baseNext(undefined, data)
+          baseNext(data)
           timerId = setTimeout(flush, throttleMs)
         } else {
           pendingData = data
-          hasPending = true
         }
       }
 
@@ -294,18 +255,14 @@ export const useMihomoWsSubscription = <T>(
       wrappedNext = baseNext
     }
 
-    const {
-      handleMessage: handleTextMessage,
-      onConnected,
-      cleanup,
-    } = setupHandlers({
+    const { handleMessage, onConnected, cleanup } = setupHandlers({
       next: wrappedNext,
-      scheduleReconnect: entry.scheduleReconnect,
       isMounted: () => isMounted,
+      isCurrentSocket: (ws) => isMounted && entry.ws === ws,
     })
 
     const owner: SharedSubscriptionOwner = {
-      handleMessage: handleTextMessage,
+      handleMessage: (data) => handleMessage(data as Frame),
       onConnected,
       cleanup: () => {
         throttleCleanup?.()
@@ -322,8 +279,6 @@ export const useMihomoWsSubscription = <T>(
 
     return () => {
       isMounted = false
-      entry.refHolders.delete(wsRef)
-      wsRef.current = null
       entry.owners.delete(owner)
       owner.cleanup?.()
 
@@ -348,14 +303,23 @@ export const useMihomoWsSubscription = <T>(
     }
     // eslint-disable-next-line react-compiler/react-compiler
     // eslint-disable-next-line react-hooks/exhaustive-deps, @eslint-react/exhaustive-deps
-  }, [subscriptionCacheKey])
+  }, [subscriptionCacheKey, refreshEpoch])
 
   const refresh = useCallback(() => {
     if (subscriptionCacheKey) {
-      queryClient.removeQueries({ queryKey: [subscriptionCacheKey] })
+      writeSubscriptionSnapshot(subscriptionCacheKey, fallbackData)
     }
-    setDate(Date.now())
-  }, [queryClient, subscriptionCacheKey, setDate])
+    setRefreshEpoch((epoch) => epoch + 1)
+  }, [subscriptionCacheKey, fallbackData])
 
-  return { response, refresh, subscriptionCacheKey: responseCacheKey, wsRef }
+  const setData = useCallback(
+    (data: T) => {
+      if (responseCacheKey) {
+        writeSubscriptionSnapshot(responseCacheKey, data)
+      }
+    },
+    [responseCacheKey],
+  )
+
+  return { response, refresh, setData }
 }

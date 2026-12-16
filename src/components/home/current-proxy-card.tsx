@@ -1,6 +1,6 @@
-/* eslint-disable @eslint-react/set-state-in-effect */
 import {
   AccessTimeRounded,
+  ArrowDropDown,
   ChevronRight,
   NetworkCheckRounded,
   WifiOff as SignalError,
@@ -15,25 +15,37 @@ import {
 import {
   Box,
   Button,
+  ButtonBase,
   Chip,
-  FormControl,
+  ClickAwayListener,
   IconButton,
-  InputLabel,
   MenuItem,
-  Select,
-  SelectChangeEvent,
+  MenuList,
+  Paper,
+  Popper,
+  type PopperProps,
   Tooltip,
   Typography,
   alpha,
   useTheme,
 } from '@mui/material'
 import { useLockFn } from 'ahooks'
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
-import { delayGroup, healthcheckProxyProvider } from 'tauri-plugin-mihomo-api'
 
 import { EnhancedCard } from '@/components/home/enhanced-card'
+import type { ProxySortType } from '@/components/proxy/use-filter-sort'
+import { useGroupDelays } from '@/hooks/use-group-delays'
 import { useProfiles } from '@/hooks/use-profiles'
 import { useProxySelection } from '@/hooks/use-proxy-selection'
 import { useVerge } from '@/hooks/use-verge'
@@ -45,23 +57,100 @@ import {
   useRulesData,
 } from '@/providers/app-data-context'
 import delayManager from '@/services/delay'
+import {
+  findCurrentGroupMember,
+  getRecord,
+  isInteractableMember,
+  memberDetails,
+  resolveMember,
+  type InteractableProxyMemberOccurrence,
+  type ProxyGroupView,
+  type ProxyViewV1,
+  type ResolvedProxyMember,
+} from '@/types/proxy-view'
 import { debugLog } from '@/utils/debug'
+import { compareByDelay, DEFAULT_DELAY_TIMEOUT } from '@/utils/delay'
 
-// 本地存储的键名
 const STORAGE_KEY_GROUP = 'clash-verge-selected-proxy-group'
-const STORAGE_KEY_PROXY = 'clash-verge-selected-proxy'
 const STORAGE_KEY_SORT_TYPE = 'clash-verge-proxy-sort-type'
 
 const AUTO_CHECK_DEFAULT_INTERVAL_MINUTES = 5
 const AUTO_CHECK_INITIAL_DELAY_MS = 100
+const PROXY_MENU_MAX_HEIGHT = 500
+const PROXY_MENU_VIEWPORT_MARGIN = 8
 
-// 代理节点信息接口
+const proxyMenuModifiers: PopperProps['modifiers'] = [
+  {
+    name: 'menuSize',
+    enabled: true,
+    phase: 'beforeRead',
+    fn: ({ state }) => {
+      const popper = state.elements.popper
+      const anchor = state.elements.reference.getBoundingClientRect()
+      const viewportHeight = popper.ownerDocument.documentElement.clientHeight
+      // Use the larger side before flip runs so sizing cannot alternate with placement.
+      const availableHeight =
+        Math.max(anchor.top, viewportHeight - anchor.bottom) -
+        PROXY_MENU_VIEWPORT_MARGIN
+      popper.style.width = `${anchor.width}px`
+      popper.style.setProperty(
+        '--proxy-menu-max-height',
+        `${Math.max(0, Math.min(PROXY_MENU_MAX_HEIGHT, availableHeight))}px`,
+      )
+      state.rects.popper.width = popper.offsetWidth
+      state.rects.popper.height = popper.offsetHeight
+    },
+  },
+  {
+    name: 'showMenu',
+    enabled: true,
+    phase: 'beforeWrite',
+    requires: ['computeStyles'],
+    fn: ({ state }) => {
+      state.styles.popper.visibility = 'visible'
+    },
+  },
+]
+
 interface ProxyOption {
+  memberIndex: number
+  member: ResolvedProxyMember
+  value: string
   name: string
+  disabled: boolean
 }
 
-// 排序类型: 默认 | 按延迟 | 按字母
-type ProxySortType = 0 | 1 | 2
+interface RuleEntry {
+  group: ProxyGroupView
+  ruleCount: number
+  isDefault: boolean
+}
+
+interface ChainLevel {
+  group: Pick<ProxyGroupView, 'name' | 'members' | 'fixed'>
+  current?: InteractableProxyMemberOccurrence
+}
+
+const SELECTABLE_GROUP_TYPES = ['Selector', 'URLTest', 'Fallback']
+
+const ENTRY_SELECT = 'entry'
+const levelSelect = (groupName: string) => `level:${groupName}`
+
+const resolveChain = (view: ProxyViewV1, entry: ProxyGroupView) => {
+  const levels: ChainLevel[] = []
+  let group: ProxyGroupView | undefined = entry
+  while (group) {
+    const current = findCurrentGroupMember(view, group)
+    levels.push({ group, current })
+    // A load-balance member has no single active node, so the chain ends on it.
+    group =
+      current?.member.kind === 'group' &&
+      SELECTABLE_GROUP_TYPES.includes(current.member.group.type)
+        ? current.member.group
+        : undefined
+  }
+  return levels
+}
 
 function convertDelayColor(
   delayValue: number,
@@ -85,35 +174,474 @@ function convertDelayColor(
   }
 }
 
-function getSignalIcon(delay: number): {
+function getSignalIcon(
+  delay: number,
+  translate: (key: string) => string,
+): {
   icon: React.ReactElement
   text: string
   color: string
 } {
   if (delay === -2)
-    return { icon: <SignalNone />, text: '测试中', color: 'text.secondary' }
+    return {
+      icon: <SignalNone />,
+      text: translate('home.components.currentProxy.status.testing'),
+      color: 'text.secondary',
+    }
   if (delay === -1)
-    return { icon: <SignalNone />, text: '未测试', color: 'text.secondary' }
+    return {
+      icon: <SignalNone />,
+      text: translate('home.components.currentProxy.status.untested'),
+      color: 'text.secondary',
+    }
   if (delay > 1e5)
-    return { icon: <SignalError />, text: '错误', color: 'error.main' }
+    return {
+      icon: <SignalError />,
+      text: translate('home.components.currentProxy.status.error'),
+      color: 'error.main',
+    }
   if (delay === 0 || delay >= 10000)
-    return { icon: <SignalError />, text: '超时', color: 'error.main' }
+    return {
+      icon: <SignalError />,
+      text: translate('home.components.currentProxy.status.timeout'),
+      color: 'error.main',
+    }
   if (delay >= 500)
-    return { icon: <SignalWeak />, text: '延迟较高', color: 'error.main' }
+    return {
+      icon: <SignalWeak />,
+      text: translate('home.components.currentProxy.status.latencyHigh'),
+      color: 'error.main',
+    }
   if (delay >= 300)
-    return { icon: <SignalMedium />, text: '延迟中等', color: 'warning.main' }
+    return {
+      icon: <SignalMedium />,
+      text: translate('home.components.currentProxy.status.latencyMedium'),
+      color: 'warning.main',
+    }
   if (delay >= 200)
-    return { icon: <SignalGood />, text: '延迟良好', color: 'info.main' }
-  return { icon: <SignalStrong />, text: '延迟极佳', color: 'success.main' }
+    return {
+      icon: <SignalGood />,
+      text: translate('home.components.currentProxy.status.latencyGood'),
+      color: 'info.main',
+    }
+  return {
+    icon: <SignalStrong />,
+    text: translate('home.components.currentProxy.status.latencyExcellent'),
+    color: 'success.main',
+  }
+}
+
+const optionValue = (memberIndex: number, member: ResolvedProxyMember) =>
+  `${memberIndex}:${
+    member.kind === 'node' ? member.node.recordId : member.ref.name
+  }`
+
+const sortProxyOptions = (
+  options: ProxyOption[],
+  sortType: 0 | 1,
+  delayOf: (member: ResolvedProxyMember) => number,
+  latencyTimeout?: number,
+) => {
+  if (sortType === 0) return options
+
+  const effectiveTimeout =
+    typeof latencyTimeout === 'number' && latencyTimeout > 0
+      ? latencyTimeout
+      : DEFAULT_DELAY_TIMEOUT
+
+  return options
+    .map((option) => ({ option, delay: delayOf(option.member) }))
+    .sort((a, b) => {
+      const byDelay = compareByDelay(a.delay, b.delay, effectiveTimeout)
+      return byDelay || a.option.name.localeCompare(b.option.name)
+    })
+    .map(({ option }) => option)
+}
+
+interface PersistentSelectProps {
+  label: string
+  displayValue: React.ReactNode
+  open: boolean
+  disabled: boolean
+  keepOpenRef: React.RefObject<HTMLElement | null>
+  onOpenChange: (open: boolean) => void
+  renderOptions: () => React.ReactNode
+}
+
+const PersistentSelect = ({
+  label,
+  displayValue,
+  open,
+  disabled,
+  keepOpenRef,
+  onOpenChange,
+  renderOptions,
+}: PersistentSelectProps) => {
+  const id = useId()
+  const labelId = `${id}-label`
+  const valueId = `${id}-value`
+  const listboxId = `${id}-listbox`
+  const anchorRef = useRef<HTMLButtonElement>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+
+  const popperOptions = useMemo<PopperProps['popperOptions']>(
+    () => ({
+      onFirstUpdate: () => {
+        const list = listRef.current
+        const paper = list?.parentElement
+        const item =
+          list?.querySelector<HTMLElement>(
+            '[aria-selected="true"]:not([aria-disabled="true"])',
+          ) ??
+          list?.querySelector<HTMLElement>(
+            '[role="option"]:not([aria-disabled="true"])',
+          )
+        if (!item || !paper) return
+
+        // Focusing before positioning can scroll the page instead of just the menu.
+        item.focus({ preventScroll: true })
+        paper.scrollTop +=
+          item.getBoundingClientRect().top -
+          paper.getBoundingClientRect().top -
+          (paper.clientHeight - item.offsetHeight) / 2
+      },
+    }),
+    [],
+  )
+
+  useEffect(() => {
+    if (!open) return
+
+    const closeFromKeyboard = (event: KeyboardEvent) => {
+      if (event.key === 'Tab') {
+        onOpenChange(false)
+      } else if (event.key === 'Escape') {
+        onOpenChange(false)
+        anchorRef.current?.focus({ preventScroll: true })
+      }
+    }
+    document.addEventListener('keydown', closeFromKeyboard)
+    return () => document.removeEventListener('keydown', closeFromKeyboard)
+  }, [onOpenChange, open])
+
+  return (
+    <ClickAwayListener
+      onClickAway={(event) => {
+        if (!open) return
+        const target = event.target
+        if (target instanceof Node && keepOpenRef.current?.contains(target)) {
+          return
+        }
+        onOpenChange(false)
+      }}
+    >
+      <Box>
+        <Box
+          sx={{
+            position: 'relative',
+            borderRadius: 1,
+            '& fieldset': {
+              borderColor: (theme) =>
+                alpha(theme.palette.text.primary, disabled ? 0.12 : 0.23),
+            },
+            ...(!disabled && {
+              '&:hover fieldset': { borderColor: 'text.primary' },
+              '&:focus-within fieldset': {
+                borderColor: 'primary.main',
+                borderWidth: 2,
+              },
+              '&:focus-within legend': { color: 'primary.main' },
+            }),
+          }}
+        >
+          <ButtonBase
+            ref={anchorRef}
+            type="button"
+            role="combobox"
+            aria-labelledby={`${labelId} ${valueId}`}
+            aria-haspopup="listbox"
+            aria-controls={open ? listboxId : undefined}
+            aria-expanded={open}
+            disabled={disabled}
+            onClick={() => onOpenChange(!open)}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault()
+                onOpenChange(true)
+              }
+            }}
+            sx={{
+              width: '100%',
+              height: 40,
+              px: 1.75,
+              borderRadius: 'inherit',
+              justifyContent: 'space-between',
+              textAlign: 'left',
+              color: disabled ? 'text.disabled' : 'text.primary',
+            }}
+          >
+            <Box id={valueId} sx={{ minWidth: 0, flex: 1 }}>
+              {displayValue}
+            </Box>
+            <ArrowDropDown
+              sx={{
+                ml: 1,
+                color: disabled ? 'action.disabled' : 'action.active',
+                transform: open ? 'rotate(180deg)' : undefined,
+              }}
+            />
+          </ButtonBase>
+          <Box
+            component="fieldset"
+            sx={{
+              position: 'absolute',
+              inset: '-5px 0 0',
+              m: 0,
+              px: 1,
+              minWidth: 0,
+              border: '1px solid',
+              borderRadius: 'inherit',
+              pointerEvents: 'none',
+            }}
+          >
+            <Box
+              component="legend"
+              id={labelId}
+              sx={{
+                px: 0.5,
+                typography: 'caption',
+                lineHeight: '11px',
+                color: disabled ? 'text.disabled' : 'text.secondary',
+              }}
+            >
+              {label}
+            </Box>
+          </Box>
+        </Box>
+
+        <Popper
+          open={open}
+          anchorEl={anchorRef.current}
+          placement="bottom-start"
+          modifiers={proxyMenuModifiers}
+          popperOptions={popperOptions}
+          sx={{
+            visibility: 'hidden',
+            zIndex: (theme) => theme.zIndex.modal,
+          }}
+        >
+          <Paper
+            elevation={8}
+            sx={{
+              maxHeight: `var(--proxy-menu-max-height, ${PROXY_MENU_MAX_HEIGHT}px)`,
+              overflow: 'auto',
+            }}
+          >
+            <MenuList
+              ref={listRef}
+              id={listboxId}
+              role="listbox"
+              aria-labelledby={labelId}
+              variant="selectedMenu"
+              onClick={(event) => {
+                // A disabled option passes its click to the list itself.
+                if (!(event.target as Element).closest('[role="option"]'))
+                  return
+                onOpenChange(false)
+                anchorRef.current?.focus({ preventScroll: true })
+              }}
+            >
+              {open && renderOptions()}
+            </MenuList>
+          </Paper>
+        </Popper>
+      </Box>
+    </ClickAwayListener>
+  )
+}
+
+interface PersistentProxySelectProps
+  extends Omit<PersistentSelectProps, 'displayValue' | 'renderOptions'> {
+  view: ProxyViewV1
+  level: ChainLevel
+  sortType: ProxySortType
+  latencyTimeout?: number
+  onChange: (groupName: string, proxyName: string, fixed?: string) => void
+}
+
+const ProxyMenuOption = memo(function ProxyMenuOption({
+  option,
+  selected,
+  isFixed,
+  fixedProxyInUsed,
+  delay,
+  onChange,
+}: {
+  option: ProxyOption
+  selected: boolean
+  isFixed: boolean
+  fixedProxyInUsed: boolean
+  delay: number
+  onChange: (proxyName: string) => void
+}) {
+  return (
+    <MenuItem
+      role="option"
+      aria-selected={selected}
+      selected={selected}
+      disabled={option.disabled}
+      onClick={() => {
+        if (!option.disabled) onChange(option.name)
+      }}
+      sx={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        width: '100%',
+        pr: 1,
+      }}
+    >
+      {isFixed && (
+        <span
+          style={{
+            position: 'absolute',
+            fontSize: '12px',
+            top: '-5px',
+            right: '5px',
+            ...(!fixedProxyInUsed && {
+              filter: 'grayscale(1)',
+            }),
+          }}
+        >
+          📌
+        </span>
+      )}
+      <Typography noWrap sx={{ flex: 1, mr: 1 }}>
+        {option.name}
+      </Typography>
+      {!option.disabled && (
+        <Chip
+          size="small"
+          label={delayManager.formatDelay(delay)}
+          color={convertDelayColor(delay)}
+          sx={{
+            minWidth: '60px',
+            height: '22px',
+            flexShrink: 0,
+          }}
+        />
+      )}
+    </MenuItem>
+  )
+})
+
+const PersistentProxySelect = ({
+  view,
+  level: { group, current },
+  sortType,
+  latencyTimeout,
+  onChange,
+  ...props
+}: PersistentProxySelectProps) => {
+  const groupName = group.name
+  const fixed = group.fixed
+  const selectedName = current?.member.ref.name ?? ''
+  const value = current ? optionValue(current.memberIndex, current.member) : ''
+  const fixedProxyInUsed = selectedName === fixed
+
+  const delays = useGroupDelays(groupName, current?.member, props.open)
+  const selectedDelay =
+    typeof delays === 'number'
+      ? delays
+      : current
+        ? delays.of(current.member)
+        : -1
+
+  const options = useMemo(() => {
+    if (typeof delays === 'number') return []
+    const unsorted = group.members.map((memberRef, memberIndex) => {
+      const member = resolveMember(view, memberRef)
+      return {
+        memberIndex,
+        member,
+        value: optionValue(memberIndex, member),
+        name: member.ref.name,
+        disabled: !isInteractableMember(member),
+      }
+    })
+    return sortType === 2
+      ? unsorted.sort((a, b) => a.name.localeCompare(b.name))
+      : sortProxyOptions(unsorted, sortType, delays.of, latencyTimeout)
+  }, [delays, group.members, latencyTimeout, sortType, view])
+
+  const handleChange = useCallback(
+    (proxyName: string) => onChange(groupName, proxyName, fixed),
+    [fixed, groupName, onChange],
+  )
+
+  return (
+    <PersistentSelect
+      {...props}
+      displayValue={
+        <Box
+          sx={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+          }}
+        >
+          <Typography noWrap>{selectedName}</Typography>
+          <Chip
+            size="small"
+            label={delayManager.formatDelay(selectedDelay)}
+            color={convertDelayColor(selectedDelay)}
+          />
+          {fixedProxyInUsed && (
+            <span
+              style={{
+                position: 'absolute',
+                fontSize: '12px',
+                top: '-3px',
+                right: '25px',
+              }}
+            >
+              📌
+            </span>
+          )}
+        </Box>
+      }
+      renderOptions={() =>
+        options.map((option) => {
+          const selected = option.value === value
+          const isFixed = option.name === fixed
+          const delay = option.disabled
+            ? -1
+            : delayManager.getDelayFix(option.member, groupName)
+
+          return (
+            <ProxyMenuOption
+              key={option.value}
+              option={option}
+              selected={selected}
+              isFixed={isFixed}
+              fixedProxyInUsed={fixedProxyInUsed}
+              delay={delay}
+              onChange={handleChange}
+            />
+          )
+        })
+      }
+    />
+  )
 }
 
 export const CurrentProxyCard = () => {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const theme = useTheme()
-  const { proxies } = useProxiesData()
-  const { clashConfig } = useClashConfigData()
+  const { proxyView } = useProxiesData()
   const { rules } = useRulesData()
+  const { clashConfig } = useClashConfigData()
   const { refreshProxy } = useAppRefreshers()
   const { isCoreDataPending } = useCoreDataStatus()
   const { verge } = useVerge()
@@ -145,19 +673,21 @@ export const CurrentProxyCard = () => {
         return profileValue
       }
 
-      if (profileKey !== baseKey) {
-        const legacyValue = localStorage.getItem(baseKey)
-        if (legacyValue != null) {
-          localStorage.removeItem(baseKey)
-          localStorage.setItem(profileKey, legacyValue)
-          return legacyValue
-        }
-      }
-
-      return null
+      return profileKey !== baseKey ? localStorage.getItem(baseKey) : null
     },
     [getProfileStorageKey],
   )
+
+  // Hand the pre-profile-scoping group key to the first profile that shows the card.
+  useEffect(() => {
+    const profileKey = getProfileStorageKey(STORAGE_KEY_GROUP)
+    if (profileKey === STORAGE_KEY_GROUP) return
+    if (localStorage.getItem(profileKey) != null) return
+    const legacyValue = localStorage.getItem(STORAGE_KEY_GROUP)
+    if (legacyValue == null) return
+    localStorage.removeItem(STORAGE_KEY_GROUP)
+    localStorage.setItem(profileKey, legacyValue)
+  }, [getProfileStorageKey])
 
   const writeProfileScopedItem = useCallback(
     (baseKey: string, value: string) => {
@@ -171,417 +701,189 @@ export const CurrentProxyCard = () => {
     [getProfileStorageKey],
   )
 
-  // 统一代理选择器
-  const { handleSelectChange } = useProxySelection({
-    onSuccess: () => {
-      refreshProxy()
-    },
-    onError: (error) => {
+  const onSelectionError = useCallback(
+    (error: unknown) => {
       console.error('代理切换失败', error)
       refreshProxy()
     },
-  })
+    [refreshProxy],
+  )
+  const { select } = useProxySelection({ onError: onSelectionError })
 
-  // 判断模式
   const mode = clashConfig?.mode?.toLowerCase() || 'rule'
   const isGlobalMode = mode === 'global'
   const isDirectMode = mode === 'direct'
 
-  // Sorting type state
   const [sortType, setSortType] = useState<ProxySortType>(() => {
     const savedSortType = localStorage.getItem(STORAGE_KEY_SORT_TYPE)
     return savedSortType ? (Number(savedSortType) as ProxySortType) : 0
   })
-  const [delaySortRefresh, setDelaySortRefresh] = useState(0)
 
-  const normalizePolicyName = useCallback(
-    (value?: string | null) => (typeof value === 'string' ? value.trim() : ''),
-    [],
-  )
-
-  const matchPolicyName = useMemo(() => {
-    if (!Array.isArray(rules)) return ''
-    for (let index = rules.length - 1; index >= 0; index -= 1) {
-      const rule = rules[index]
-      if (!rule) continue
-
-      if (
-        typeof rule?.type === 'string' &&
-        rule.type.toUpperCase() === 'MATCH'
-      ) {
-        const policy = normalizePolicyName(rule.proxy)
-        if (policy) {
-          return policy
-        }
-      }
-    }
-    return ''
-  }, [rules, normalizePolicyName])
-
-  type ProxyGroupOption = {
-    name: string
-    now: string
-    all: string[]
-    type?: string
+  const [pickedGroupName, setPickedGroupName] = useState('')
+  const [openSelect, setOpenSelect] = useState<string | null>(null)
+  const [openSelectMode, setOpenSelectMode] = useState(mode)
+  if (openSelectMode !== mode) {
+    setOpenSelectMode(mode)
+    setOpenSelect(null)
   }
 
-  type ProxyState = {
-    proxyData: {
-      groups: ProxyGroupOption[]
-      records: Record<string, any>
-    }
-    selection: {
-      group: string
-      proxy: string
-    }
-    displayProxy: any
-  }
-
-  const [state, setState] = useState<ProxyState>({
-    proxyData: {
-      groups: [],
-      records: {},
-    },
-    selection: {
-      group: '',
-      proxy: '',
-    },
-    displayProxy: null,
-  })
+  const delayButtonRef = useRef<HTMLButtonElement>(null)
 
   const autoCheckInProgressRef = useRef(false)
-  const latestTimeoutRef = useRef<number>(
-    verge?.default_latency_timeout || 10000,
-  )
-  const latestProxyRecordRef = useRef<any | null>(null)
 
-  useEffect(() => {
-    latestTimeoutRef.current = verge?.default_latency_timeout || 10000
-  }, [verge?.default_latency_timeout])
-
-  useEffect(() => {
-    if (!state.selection.proxy) {
-      latestProxyRecordRef.current = null
-      return
+  const entries = useMemo<RuleEntry[]>(() => {
+    if (!proxyView) return []
+    const isSelectable = (group: ProxyGroupView) =>
+      !group.hidden && SELECTABLE_GROUP_TYPES.includes(group.type)
+    const ruleCounts = new Map<string, number>()
+    for (const { proxy } of rules) {
+      ruleCounts.set(proxy, (ruleCounts.get(proxy) ?? 0) + 1)
     }
-    latestProxyRecordRef.current =
-      state.proxyData.records?.[state.selection.proxy] || null
-  }, [state.selection.proxy, state.proxyData.records])
+    const matchTarget = rules.find(({ type }) => type === 'Match')?.proxy
+    // The view keeps GLOBAL out of `groups`, yet rules may name it.
+    const ruleEntries = [
+      ...proxyView.groups,
+      ...(proxyView.global ? [proxyView.global] : []),
+    ]
+      .filter(isSelectable)
+      .flatMap((group) => {
+        const ruleCount = ruleCounts.get(group.name)
+        return ruleCount
+          ? [{ group, ruleCount, isDefault: group.name === matchTarget }]
+          : []
+      })
+    // Rules that failed to load, or that name no selectable group, leave nothing to anchor on.
+    return ruleEntries.length > 0
+      ? ruleEntries
+      : proxyView.groups.filter(isSelectable).map((group) => ({
+          group,
+          ruleCount: 0,
+          isDefault: false,
+        }))
+  }, [proxyView, rules])
 
-  // 初始化选择的组
-  useEffect(() => {
-    if (!proxies) return
+  const selectedGroupName = useMemo(() => {
+    if (isDirectMode) return 'DIRECT'
+    if (!proxyView) return ''
+    if (isGlobalMode) return proxyView.global?.name ?? 'GLOBAL'
 
-    const getPrimaryGroupName = () => {
-      if (!proxies?.groups?.length) return ''
+    const hasEntry = (name: string | null) =>
+      !!name && entries.some(({ group }) => group.name === name)
+    if (hasEntry(pickedGroupName)) return pickedGroupName
+    const savedGroup = readProfileScopedItem(STORAGE_KEY_GROUP)
+    if (hasEntry(savedGroup)) return savedGroup!
 
-      const primaryKeywords = [
-        'auto',
-        'select',
-        'proxy',
-        '节点选择',
-        '自动选择',
-      ]
-      const primaryGroup =
-        proxies.groups.find((group: { name: string }) =>
-          primaryKeywords.some((keyword) =>
-            group.name.toLowerCase().includes(keyword.toLowerCase()),
-          ),
-        ) ||
-        proxies.groups.filter((g: { name: string }) => g.name !== 'GLOBAL')[0]
-
-      return primaryGroup?.name || ''
-    }
-
-    const primaryGroupName = getPrimaryGroupName()
-
-    // 根据模式确定初始组
-    if (isGlobalMode) {
-      setState((prev) => ({
-        ...prev,
-        selection: {
-          ...prev.selection,
-          group: 'GLOBAL',
-        },
-      }))
-    } else if (isDirectMode) {
-      setState((prev) => ({
-        ...prev,
-        selection: {
-          ...prev.selection,
-          group: 'DIRECT',
-        },
-      }))
-    } else {
-      const savedGroup = readProfileScopedItem(STORAGE_KEY_GROUP)
-      setState((prev) => ({
-        ...prev,
-        selection: {
-          ...prev.selection,
-          group: savedGroup || primaryGroupName || '',
-        },
-      }))
-    }
-  }, [isGlobalMode, isDirectMode, proxies, readProfileScopedItem])
-
-  // 监听代理数据变化，更新状态
-  useEffect(() => {
-    if (!proxies) return
-
-    setState((prev) => {
-      const groupsMap = new Map<string, ProxyGroupOption>()
-
-      const registerGroup = (group: any, fallbackName?: string) => {
-        if (!group && !fallbackName) return
-
-        const rawName =
-          typeof group?.name === 'string' && group.name.length > 0
-            ? group.name
-            : fallbackName
-        const name = normalizePolicyName(rawName)
-        if (!name || groupsMap.has(name)) return
-
-        const rawAll = (
-          Array.isArray(group?.all)
-            ? (group.all as Array<string | { name?: string }>)
-            : []
-        ) as Array<string | { name?: string }>
-        const allNames = rawAll
-          .map((item) =>
-            typeof item === 'string'
-              ? normalizePolicyName(item)
-              : normalizePolicyName(item?.name),
-          )
-          .filter((value): value is string => value.length > 0)
-
-        const uniqueAll = Array.from(new Set(allNames))
-        if (uniqueAll.length === 0) return
-
-        groupsMap.set(name, {
-          name,
-          now: normalizePolicyName(group?.now),
-          all: uniqueAll,
-          type: group?.type,
-        })
-      }
-
-      if (matchPolicyName) {
-        const matchGroup =
-          proxies.groups?.find(
-            (g: { name: string }) => g.name === matchPolicyName,
-          ) ||
-          (proxies.global?.name === matchPolicyName ? proxies.global : null) ||
-          proxies.records?.[matchPolicyName]
-        registerGroup(matchGroup, matchPolicyName)
-      }
-
-      ;(proxies.groups || [])
-        .filter((g: { type?: string }) => g?.type === 'Selector')
-        .forEach((selectorGroup: any) => registerGroup(selectorGroup))
-
-      const filteredGroups = Array.from(groupsMap.values())
-
-      let newProxy = ''
-      let newDisplayProxy = null
-      let newGroup = prev.selection.group
-
-      if (isDirectMode) {
-        newGroup = 'DIRECT'
-        newProxy = 'DIRECT'
-        newDisplayProxy = proxies.records?.DIRECT || { name: 'DIRECT' }
-      } else if (isGlobalMode && proxies.global) {
-        newGroup = 'GLOBAL'
-        newProxy = proxies.global.now || ''
-        newDisplayProxy = proxies.records?.[newProxy] || null
-      } else {
-        const currentGroup = filteredGroups.find(
-          (g: { name: string }) => g.name === prev.selection.group,
-        )
-
-        if (!currentGroup && filteredGroups.length > 0) {
-          const firstGroup = filteredGroups[0]
-          if (firstGroup) {
-            newGroup = firstGroup.name
-            newProxy = firstGroup.now || firstGroup.all[0] || ''
-            newDisplayProxy = proxies.records?.[newProxy] || null
-
-            if (!isGlobalMode && !isDirectMode) {
-              writeProfileScopedItem(STORAGE_KEY_GROUP, newGroup)
-              if (newProxy) {
-                writeProfileScopedItem(STORAGE_KEY_PROXY, newProxy)
-              }
-            }
-          }
-        } else if (currentGroup) {
-          newProxy = currentGroup.now || currentGroup.all[0] || ''
-          newDisplayProxy = proxies.records?.[newProxy] || null
-        }
-      }
-
-      return {
-        proxyData: {
-          groups: filteredGroups,
-          records: proxies.records || {},
-        },
-        selection: {
-          group: newGroup,
-          proxy: newProxy,
-        },
-        displayProxy: newDisplayProxy,
-      }
-    })
+    const defaultEntry =
+      entries.find(({ isDefault }) => isDefault) ??
+      entries.reduce<RuleEntry | undefined>(
+        (most, entry) =>
+          most && most.ruleCount >= entry.ruleCount ? most : entry,
+        undefined,
+      )
+    return defaultEntry?.group.name ?? ''
   }, [
-    proxies,
-    isGlobalMode,
+    entries,
     isDirectMode,
-    writeProfileScopedItem,
-    normalizePolicyName,
-    matchPolicyName,
+    isGlobalMode,
+    pickedGroupName,
+    proxyView,
+    readProfileScopedItem,
   ])
 
-  // 使用防抖包装状态更新
-  const timeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  const selectedEntry =
+    isGlobalMode || isDirectMode
+      ? undefined
+      : entries.find(({ group }) => group.name === selectedGroupName)
+  const selectedGroup = isGlobalMode ? proxyView?.global : selectedEntry?.group
 
-  const debouncedSetState = useCallback(
-    (updateFn: (prev: ProxyState) => ProxyState) => {
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current)
-      }
-      timeoutRef.current = setTimeout(() => {
-        setState(updateFn)
-      }, 300)
-    },
-    [setState],
-  )
-
-  useEffect(() => {
-    return () => {
-      if (timeoutRef.current) clearTimeout(timeoutRef.current)
-    }
-  }, [])
-
-  // 处理代理组变更
-  const handleGroupChange = useCallback(
-    (event: SelectChangeEvent<string>) => {
-      if (isGlobalMode || isDirectMode) return
-
-      const newGroup = event.target.value
-
-      writeProfileScopedItem(STORAGE_KEY_GROUP, newGroup)
-
-      setState((prev) => {
-        const group = prev.proxyData.groups.find(
-          (g: { name: string }) => g.name === newGroup,
-        )
-        if (group) {
-          return {
-            ...prev,
-            selection: {
-              group: newGroup,
-              proxy: group.now,
+  const levels = useMemo<ChainLevel[]>(() => {
+    if (!proxyView) return []
+    if (isDirectMode) {
+      const node =
+        proxyView.direct == null
+          ? undefined
+          : getRecord(proxyView, proxyView.direct)
+      return node
+        ? [
+            {
+              group: { name: 'DIRECT', members: [] },
+              current: {
+                memberIndex: 0,
+                member: {
+                  kind: 'node',
+                  ref: {
+                    kind: 'node',
+                    name: node.name,
+                    recordId: node.recordId,
+                  },
+                  node,
+                },
+              },
             },
-            displayProxy: prev.proxyData.records[group.now] || null,
-          }
-        }
-        return {
-          ...prev,
-          selection: {
-            ...prev.selection,
-            group: newGroup,
-          },
-        }
-      })
+          ]
+        : []
+    }
+    return selectedGroup ? resolveChain(proxyView, selectedGroup) : []
+  }, [isDirectMode, proxyView, selectedGroup])
+  // A chain deeper than two groups shares one row above the node list so the card stays three rows tall.
+  const levelRows =
+    levels.length > 2
+      ? [levels.slice(0, -1), levels.slice(-1)]
+      : levels.map((level) => [level])
+  const leafLevel = levels.at(-1)
+  const leafGroupName = leafLevel?.group.name ?? ''
+
+  const handleGroupChange = useCallback(
+    (newGroupName: string) => {
+      if (isGlobalMode || isDirectMode) return
+      setPickedGroupName(newGroupName)
+      writeProfileScopedItem(STORAGE_KEY_GROUP, newGroupName)
     },
-    [isGlobalMode, isDirectMode, writeProfileScopedItem],
+    [isDirectMode, isGlobalMode, writeProfileScopedItem],
   )
 
-  // 处理代理节点变更
-  const handleProxyChange = useCallback(
-    (event: SelectChangeEvent<string>) => {
-      if (isDirectMode) return
-
-      const newProxy = event.target.value
-      const currentGroup = state.selection.group
-      const previousProxy = state.selection.proxy
-
-      debouncedSetState((prev: ProxyState) => ({
-        ...prev,
-        selection: {
-          ...prev.selection,
-          proxy: newProxy,
-        },
-        displayProxy: prev.proxyData.records[newProxy] || null,
-      }))
-
-      if (!isGlobalMode && !isDirectMode) {
-        writeProfileScopedItem(STORAGE_KEY_PROXY, newProxy)
-      }
-
-      const skipConfigSave = isGlobalMode || isDirectMode
-      handleSelectChange(currentGroup, previousProxy, skipConfigSave)(event)
-    },
-    [
-      isDirectMode,
-      isGlobalMode,
-      state.selection,
-      debouncedSetState,
-      handleSelectChange,
-      writeProfileScopedItem,
-    ],
-  )
-
-  // 导航到代理页面
   const goToProxies = useCallback(() => {
     navigate('/proxies')
   }, [navigate])
 
-  // 获取要显示的代理节点
-  const currentProxy = useMemo(() => {
-    return state.displayProxy
-  }, [state.displayProxy])
+  const currentMember = leafLevel?.current?.member
+  const currentProxy = currentMember ? memberDetails(currentMember) : undefined
+  const selectedProxyName = currentMember?.ref.name ?? ''
 
-  // 获取当前节点的延迟（增加非空校验）
-  const currentDelay =
-    currentProxy && state.selection.group
-      ? delayManager.getDelayFix(currentProxy, state.selection.group)
-      : -1
+  const currentDelay = useGroupDelays(
+    leafGroupName,
+    currentMember,
+    false,
+  ) as number
 
-  // 信号图标（增加非空校验）
   const signalInfo =
-    currentProxy && state.selection.group
-      ? getSignalIcon(currentDelay)
-      : { icon: <SignalNone />, text: '未初始化', color: 'text.secondary' }
+    currentProxy && selectedGroupName
+      ? getSignalIcon(currentDelay, t)
+      : {
+          icon: <SignalNone />,
+          text: t('home.components.currentProxy.status.uninitialized'),
+          color: 'text.secondary',
+        }
 
-  const checkCurrentProxyDelay = useCallback(async () => {
+  const checkCurrentProxyDelay = useEffectEvent(async () => {
     if (autoCheckInProgressRef.current) return
     if (isDirectMode) return
 
-    const groupName = state.selection.group
-    const proxyName = state.selection.proxy
+    const groupName = leafGroupName
+    const proxyName = selectedProxyName
+    const proxyMember = currentMember
 
-    if (!groupName || !proxyName) return
-
-    const proxyRecord = latestProxyRecordRef.current
-    if (!proxyRecord) {
-      debugLog(
-        `[CurrentProxyCard] 自动延迟检测跳过，组: ${groupName}, 节点: ${proxyName} 未找到`,
-      )
-      return
-    }
+    if (!groupName || !proxyMember) return
 
     autoCheckInProgressRef.current = true
 
-    const timeout = latestTimeoutRef.current || 10000
+    const timeout = verge?.default_latency_timeout || 10000
 
     try {
       debugLog(
         `[CurrentProxyCard] 自动检测当前节点延迟，组: ${groupName}, 节点: ${proxyName}`,
       )
-      if (proxyRecord.provider) {
-        await healthcheckProxyProvider(proxyRecord.provider)
-      } else {
-        await delayManager.checkDelay(proxyName, groupName, timeout)
-      }
+      await delayManager.checkDelay(proxyMember, groupName, timeout)
     } catch (error) {
       console.error(
         `[CurrentProxyCard] 自动检测当前节点延迟失败，组: ${groupName}, 节点: ${proxyName}`,
@@ -590,23 +892,13 @@ export const CurrentProxyCard = () => {
     } finally {
       autoCheckInProgressRef.current = false
       refreshProxy()
-      if (sortType === 1) {
-        setDelaySortRefresh((prev) => prev + 1)
-      }
     }
-  }, [
-    isDirectMode,
-    refreshProxy,
-    state.selection.group,
-    state.selection.proxy,
-    sortType,
-    setDelaySortRefresh,
-  ])
+  })
 
   useEffect(() => {
     if (isDirectMode) return
     if (!autoDelayEnabled) return
-    if (!state.selection.group || !state.selection.proxy) return
+    if (!leafGroupName || !selectedProxyName) return
 
     let disposed = false
     let intervalTimer: ReturnType<typeof setTimeout> | null = null
@@ -631,109 +923,43 @@ export const CurrentProxyCard = () => {
       if (intervalTimer) clearTimeout(intervalTimer)
     }
   }, [
-    checkCurrentProxyDelay,
     autoDelayIntervalMs,
     isDirectMode,
-    state.selection.group,
-    state.selection.proxy,
+    leafGroupName,
+    selectedProxyName,
     autoDelayEnabled,
   ])
 
-  // 自定义渲染选择框中的值
-  const renderProxyValue = (selected: string) => {
-    if (!selected || !state.proxyData.records[selected]) return selected
-
-    const delayValue = delayManager.getDelayFix(
-      state.proxyData.records[selected],
-      state.selection.group,
-    )
-
-    return (
-      <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
-        <Typography noWrap>{selected}</Typography>
-        <Chip
-          size="small"
-          label={delayManager.formatDelay(delayValue)}
-          color={convertDelayColor(delayValue)}
-        />
-      </Box>
-    )
-  }
-
-  // 排序类型变更
   const handleSortTypeChange = useCallback(() => {
     const newSortType = ((sortType + 1) % 3) as ProxySortType
     setSortType(newSortType)
     localStorage.setItem(STORAGE_KEY_SORT_TYPE, newSortType.toString())
   }, [sortType])
 
-  // 延迟测试
+  // The button keeps an open list open, so it tests the list being looked at.
+  const delayLevel =
+    levels.find(({ group }) => openSelect === levelSelect(group.name)) ??
+    leafLevel
+
   const handleCheckDelay = useLockFn(async () => {
-    const groupName = state.selection.group
-    if (!groupName || isDirectMode) return
+    if (!proxyView || !delayLevel || isDirectMode) return
+    const groupName = delayLevel.group.name
 
     debugLog(`[CurrentProxyCard] 开始测试所有延迟，组: ${groupName}`)
 
     const timeout = verge?.default_latency_timeout || 10000
 
-    // 获取当前组的所有代理
-    const proxyNames: string[] = []
-    const providers: Set<string> = new Set()
+    const interactable = delayLevel.group.members
+      .map((member) => resolveMember(proxyView, member))
+      .filter(isInteractableMember)
+      .filter(({ ref }) => ref.name !== 'DIRECT' && ref.name !== 'REJECT')
 
-    if (isGlobalMode && proxies?.global) {
-      // 全局模式
-      const allProxies = proxies.global.all
-        .filter((p: any) => {
-          const name = typeof p === 'string' ? p : p.name
-          return name !== 'DIRECT' && name !== 'REJECT'
-        })
-        .map((p: any) => (typeof p === 'string' ? p : p.name))
-
-      allProxies.forEach((name: string) => {
-        const proxy = state.proxyData.records[name]
-        if (proxy?.provider) {
-          providers.add(proxy.provider)
-        } else {
-          proxyNames.push(name)
-        }
-      })
-    } else {
-      // 规则模式
-      const group = state.proxyData.groups.find((g) => g.name === groupName)
-      if (group) {
-        group.all.forEach((name: string) => {
-          const proxy = state.proxyData.records[name]
-          if (proxy?.provider) {
-            providers.add(proxy.provider)
-          } else {
-            proxyNames.push(name)
-          }
-        })
-      }
-    }
-
-    debugLog(
-      `[CurrentProxyCard] 找到代理数量: ${proxyNames.length}, 提供者数量: ${providers.size}`,
-    )
-
-    // 测试提供者的节点
-    if (providers.size > 0) {
-      debugLog(`[CurrentProxyCard] 开始测试提供者节点`)
-      await Promise.allSettled(
-        [...providers].map((p) => healthcheckProxyProvider(p)),
-      )
-    }
-
-    // 测试非提供者的节点
-    if (proxyNames.length > 0) {
+    if (interactable.length > 0) {
       const url = delayManager.getUrl(groupName)
       debugLog(`[CurrentProxyCard] 测试URL: ${url}, 超时: ${timeout}ms`)
 
       try {
-        await Promise.race([
-          delayManager.checkListDelay(proxyNames, groupName, timeout),
-          delayGroup(groupName, url, timeout),
-        ])
+        await delayManager.checkListDelay(interactable, groupName, timeout)
         debugLog(`[CurrentProxyCard] 延迟测试完成，组: ${groupName}`)
       } catch (error) {
         console.error(
@@ -744,104 +970,17 @@ export const CurrentProxyCard = () => {
     }
 
     refreshProxy()
-    if (sortType === 1) {
-      setDelaySortRefresh((prev) => prev + 1)
-    }
   })
 
-  // 计算要显示的代理选项（增加非空校验）
-  const proxyOptions = useMemo(() => {
-    const sortWithLatency = (proxiesToSort: ProxyOption[]) => {
-      if (!proxiesToSort || sortType === 0) return proxiesToSort
+  const entrySummary = ({ ruleCount, isDefault }: RuleEntry) => {
+    const count = t('home.components.currentProxy.labels.ruleCount', {
+      count: ruleCount,
+    })
+    return isDefault
+      ? `${t('home.components.currentProxy.labels.defaultRoute')} · ${count}`
+      : count
+  }
 
-      if (!state.proxyData.records || !state.selection.group) {
-        return proxiesToSort
-      }
-
-      const list = [...proxiesToSort]
-
-      if (sortType === 1) {
-        const refreshTick = delaySortRefresh
-        const effectiveTimeout =
-          typeof defaultLatencyTimeout === 'number' && defaultLatencyTimeout > 0
-            ? defaultLatencyTimeout
-            : 10000
-
-        const categorizeDelay = (delay: number): [number, number] => {
-          if (!Number.isFinite(delay)) return [5, Number.MAX_SAFE_INTEGER]
-          if (delay > 1e5) return [4, delay]
-          if (delay === 0 || (delay >= effectiveTimeout && delay <= 1e5)) {
-            return [3, delay || effectiveTimeout]
-          }
-          if (delay < 0) return [5, Number.MAX_SAFE_INTEGER]
-          return [0, delay]
-        }
-
-        list.sort((a, b) => {
-          const recordA = state.proxyData.records[a.name]
-          const recordB = state.proxyData.records[b.name]
-
-          const [ar, av] = recordA
-            ? categorizeDelay(
-                delayManager.getDelayFix(recordA, state.selection.group),
-              )
-            : [6, Number.MAX_SAFE_INTEGER]
-          const [br, bv] = recordB
-            ? categorizeDelay(
-                delayManager.getDelayFix(recordB, state.selection.group),
-              )
-            : [6, Number.MAX_SAFE_INTEGER]
-
-          if (ar !== br) return ar - br
-          if (av !== bv) return av - bv
-          return refreshTick >= 0 ? a.name.localeCompare(b.name) : 0
-        })
-      } else {
-        list.sort((a, b) => a.name.localeCompare(b.name))
-      }
-
-      return list
-    }
-
-    if (isDirectMode) {
-      return [{ name: 'DIRECT' }]
-    }
-    if (isGlobalMode && proxies?.global) {
-      const options = proxies.global.all
-        .filter((p: any) => {
-          const name = typeof p === 'string' ? p : p.name
-          return name !== 'DIRECT' && name !== 'REJECT'
-        })
-        .map((p: any) => ({
-          name: typeof p === 'string' ? p : p.name,
-        }))
-
-      return sortWithLatency(options)
-    }
-
-    // 规则模式
-    const group = state.selection.group
-      ? state.proxyData.groups.find((g) => g.name === state.selection.group)
-      : null
-
-    if (group) {
-      const options = group.all.map((name) => ({ name }))
-      return sortWithLatency(options)
-    }
-
-    return []
-  }, [
-    isDirectMode,
-    isGlobalMode,
-    proxies,
-    state.proxyData,
-    state.selection.group,
-    sortType,
-    delaySortRefresh,
-    defaultLatencyTimeout,
-  ])
-
-  // 获取排序图标
   const getSortIcon = (): React.ReactElement => {
     switch (sortType) {
       case 1:
@@ -853,7 +992,6 @@ export const CurrentProxyCard = () => {
     }
   }
 
-  // 获取排序提示文本
   const getSortTooltip = (): string => {
     switch (sortType) {
       case 0:
@@ -875,7 +1013,7 @@ export const CurrentProxyCard = () => {
           title={
             currentProxy
               ? `${signalInfo.text}: ${delayManager.formatDelay(currentDelay)}`
-              : '无代理节点'
+              : t('home.components.currentProxy.status.noProxyNode')
           }
         >
           <Box sx={{ color: signalInfo.color }}>
@@ -891,10 +1029,14 @@ export const CurrentProxyCard = () => {
           >
             <span>
               <IconButton
+                ref={delayButtonRef}
                 size="small"
                 color="inherit"
                 onClick={handleCheckDelay}
-                disabled={isDirectMode}
+                disabled={isDirectMode || !delayLevel?.group.members.length}
+                aria-label={t(
+                  'home.components.currentProxy.actions.refreshDelay',
+                )}
               >
                 <NetworkCheckRounded />
               </IconButton>
@@ -922,10 +1064,9 @@ export const CurrentProxyCard = () => {
       }
     >
       {isCoreDataPending ? (
-        <Box sx={{ py: 4 }} />
-      ) : currentProxy ? (
+        <Box sx={{ py: 4, height: 24 }} />
+      ) : currentProxy || (!isDirectMode && selectedGroup) ? (
         <Box>
-          {/* 代理节点信息显示 */}
           <Box
             sx={{
               display: 'flex',
@@ -938,9 +1079,15 @@ export const CurrentProxyCard = () => {
               border: `1px solid ${alpha(theme.palette.primary.main, 0.1)}`,
             }}
           >
-            <Box>
-              <Typography variant="body1" sx={{ fontWeight: 'medium' }}>
-                {currentProxy.name}
+            <Box sx={{ minWidth: 0, flex: 1 }}>
+              <Typography
+                variant="body1"
+                noWrap
+                title={currentProxy?.name}
+                sx={{ fontWeight: 'medium' }}
+              >
+                {currentProxy?.name ??
+                  t('home.components.currentProxy.labels.noActiveNode')}
               </Typography>
 
               <Box
@@ -951,7 +1098,7 @@ export const CurrentProxyCard = () => {
                   color="text.secondary"
                   sx={{ mr: 1 }}
                 >
-                  {currentProxy.type}
+                  {currentProxy?.type}
                 </Typography>
                 {isGlobalMode && (
                   <Chip
@@ -969,126 +1116,136 @@ export const CurrentProxyCard = () => {
                     sx={{ mr: 0.5 }}
                   />
                 )}
-                {/* 节点特性 */}
-                {currentProxy.udp && (
+                {currentProxy?.udp && (
                   <Chip size="small" label="UDP" variant="outlined" />
                 )}
-                {currentProxy.tfo && (
+                {currentProxy?.tfo && (
                   <Chip size="small" label="TFO" variant="outlined" />
                 )}
-                {currentProxy.xudp && (
+                {currentProxy?.xudp && (
                   <Chip size="small" label="XUDP" variant="outlined" />
                 )}
-                {currentProxy.mptcp && (
+                {currentProxy?.mptcp && (
                   <Chip size="small" label="MPTCP" variant="outlined" />
                 )}
-                {currentProxy.smux && (
+                {currentProxy?.smux && (
                   <Chip size="small" label="SMUX" variant="outlined" />
                 )}
               </Box>
             </Box>
 
-            {/* 显示延迟 */}
             {currentProxy && !isDirectMode && (
               <Chip
                 size="small"
                 label={delayManager.formatDelay(currentDelay)}
                 color={convertDelayColor(currentDelay)}
+                sx={{ flexShrink: 0, ml: 1 }}
               />
             )}
           </Box>
-          {/* 代理组选择器 */}
-          <FormControl
-            fullWidth
-            variant="outlined"
-            size="small"
-            sx={{ mb: 1.5 }}
-          >
-            <InputLabel id="proxy-group-select-label">
-              {t('home.components.currentProxy.labels.group')}
-            </InputLabel>
-            <Select
-              labelId="proxy-group-select-label"
-              value={state.selection.group}
-              onChange={handleGroupChange}
-              label={t('home.components.currentProxy.labels.group')}
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+            <PersistentSelect
+              label={t(
+                selectedEntry?.ruleCount
+                  ? 'home.components.currentProxy.labels.ruleTarget'
+                  : 'home.components.currentProxy.labels.group',
+              )}
+              displayValue={
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                  <Typography noWrap sx={{ minWidth: 0, flex: 1 }}>
+                    {selectedGroupName}
+                  </Typography>
+                  {!!selectedEntry?.ruleCount && (
+                    <Typography
+                      variant="caption"
+                      sx={{ flexShrink: 0, color: 'text.secondary' }}
+                    >
+                      {entrySummary(selectedEntry)}
+                    </Typography>
+                  )}
+                </Box>
+              }
+              open={openSelect === ENTRY_SELECT}
               disabled={isGlobalMode || isDirectMode}
-            >
-              {state.proxyData.groups.map((group) => (
-                <MenuItem key={group.name} value={group.name}>
-                  {group.name}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-
-          {/* 代理节点选择器 */}
-          <FormControl fullWidth variant="outlined" size="small" sx={{ mb: 0 }}>
-            <InputLabel id="proxy-select-label">
-              {t('home.components.currentProxy.labels.proxy')}
-            </InputLabel>
-            <Select
-              labelId="proxy-select-label"
-              value={state.selection.proxy}
-              onChange={handleProxyChange}
-              label={t('home.components.currentProxy.labels.proxy')}
-              disabled={isDirectMode}
-              renderValue={renderProxyValue}
-              MenuProps={{
-                slotProps: {
-                  paper: {
-                    style: {
-                      maxHeight: 500,
-                    },
-                  },
-                },
-              }}
-            >
-              {isDirectMode
-                ? null
-                : proxyOptions.map((proxy) => {
-                    const delayValue =
-                      state.proxyData.records[proxy.name] &&
-                      state.selection.group
-                        ? delayManager.getDelayFix(
-                            state.proxyData.records[proxy.name],
-                            state.selection.group,
-                          )
-                        : -1
-                    return (
-                      <MenuItem
-                        key={proxy.name}
-                        value={proxy.name}
-                        sx={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          width: '100%',
-                          pr: 1,
-                        }}
-                      >
-                        <Typography noWrap sx={{ flex: 1, mr: 1 }}>
-                          {proxy.name}
+              keepOpenRef={delayButtonRef}
+              onOpenChange={(open) => setOpenSelect(open ? ENTRY_SELECT : null)}
+              renderOptions={() =>
+                entries.map((entry) => {
+                  const { group, ruleCount } = entry
+                  const activeName = resolveChain(proxyView!, group).at(-1)
+                    ?.current?.member.ref.name
+                  return (
+                    <MenuItem
+                      key={group.name}
+                      role="option"
+                      aria-selected={group.name === selectedGroupName}
+                      selected={group.name === selectedGroupName}
+                      onClick={() => handleGroupChange(group.name)}
+                      sx={{ gap: 1 }}
+                    >
+                      <Box sx={{ minWidth: 0, flex: 1 }}>
+                        <Typography noWrap>{group.name}</Typography>
+                        {activeName && (
+                          <Typography
+                            noWrap
+                            component="div"
+                            variant="caption"
+                            sx={{ color: 'text.secondary' }}
+                          >
+                            → {activeName}
+                          </Typography>
+                        )}
+                      </Box>
+                      {ruleCount > 0 && (
+                        <Typography
+                          variant="caption"
+                          sx={{ flexShrink: 0, color: 'text.secondary' }}
+                        >
+                          {entrySummary(entry)}
                         </Typography>
-                        <Chip
-                          size="small"
-                          label={delayManager.formatDelay(delayValue)}
-                          color={convertDelayColor(delayValue)}
-                          sx={{
-                            minWidth: '60px',
-                            height: '22px',
-                            flexShrink: 0,
-                          }}
-                        />
-                      </MenuItem>
-                    )
-                  })}
-            </Select>
-          </FormControl>
+                      )}
+                    </MenuItem>
+                  )
+                })
+              }
+            />
+            {levelRows.map((row) => (
+              <Box key={row[0].group.name} sx={{ display: 'flex', gap: 1 }}>
+                {row.map((level) => (
+                  <Box key={level.group.name} sx={{ minWidth: 0, flex: 1 }}>
+                    <PersistentProxySelect
+                      label={t(
+                        level === leafLevel
+                          ? 'home.components.currentProxy.labels.proxy'
+                          : 'home.components.currentProxy.labels.group',
+                      )}
+                      view={proxyView!}
+                      level={level}
+                      sortType={sortType}
+                      latencyTimeout={defaultLatencyTimeout ?? undefined}
+                      open={openSelect === levelSelect(level.group.name)}
+                      disabled={isDirectMode}
+                      keepOpenRef={delayButtonRef}
+                      onOpenChange={(open) =>
+                        setOpenSelect(
+                          open ? levelSelect(level.group.name) : null,
+                        )
+                      }
+                      onChange={select}
+                    />
+                  </Box>
+                ))}
+              </Box>
+            ))}
+          </Box>
         </Box>
       ) : (
         <Box sx={{ textAlign: 'center', py: 4 }}>
-          <Typography variant="body1" color="text.secondary">
+          <Typography
+            sx={{ height: 24 }}
+            variant="body1"
+            color="text.secondary"
+          >
             {t('home.components.currentProxy.labels.noActiveNode')}
           </Typography>
         </Box>

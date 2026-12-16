@@ -1,52 +1,34 @@
 use super::CmdResult;
-use crate::core::tray::Tray;
-use crate::process::AsyncHandler;
-use clash_verge_logging::{Type, logging};
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::{cmd::StringifyErr as _, config::Config, core::handle::Handle};
+use clash_verge_proxy_view::ProxyViewV1;
 
-static TRAY_SYNC_RUNNING: AtomicBool = AtomicBool::new(false);
-static TRAY_SYNC_PENDING: AtomicBool = AtomicBool::new(false);
-
-/// 同步托盘和GUI的代理选择状态
+/// Merges one selection pair into fresh backend state to avoid stale-list overwrites.
 #[tauri::command]
-pub async fn sync_tray_proxy_selection() -> CmdResult<()> {
-    if TRAY_SYNC_RUNNING
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
-    {
-        AsyncHandler::spawn(move || async move {
-            run_tray_sync_loop().await;
-        });
-    } else {
-        TRAY_SYNC_PENDING.store(true, Ordering::Release);
-    }
-
-    Ok(())
+#[specta::specta]
+pub async fn record_selected_node(group_name: String, node: String) -> CmdResult<()> {
+    crate::config::profiles::record_selected_node(&group_name, &node)
+        .await
+        .stringify_err()
 }
 
-async fn run_tray_sync_loop() {
-    loop {
-        match Tray::global().update_menu().await {
-            Ok(_) => {
-                logging!(info, Type::Cmd, "Tray proxy selection synced successfully");
-            }
-            Err(e) => {
-                logging!(error, Type::Cmd, "Failed to sync tray proxy selection: {e}");
-            }
-        }
+#[tauri::command]
+#[specta::specta]
+pub async fn switch_proxy_node(group_name: String, proxy_name: String, unfix: bool) -> CmdResult<()> {
+    crate::feat::switch_proxy_node(&group_name, &proxy_name, unfix)
+        .await
+        .stringify_err()
+}
 
-        if !TRAY_SYNC_PENDING.swap(false, Ordering::AcqRel) {
-            TRAY_SYNC_RUNNING.store(false, Ordering::Release);
-
-            if TRAY_SYNC_PENDING.swap(false, Ordering::AcqRel)
-                && TRAY_SYNC_RUNNING
-                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            {
-                continue;
-            }
-
-            break;
-        }
-    }
+#[tauri::command]
+#[specta::specta]
+pub async fn get_proxy_view() -> CmdResult<ProxyViewV1> {
+    let runtime = Config::runtime().await.latest_arc();
+    let mihomo = Handle::mihomo();
+    crate::feat::proxy_view::load_proxy_view(
+        runtime.config.as_ref(),
+        mihomo.get_proxies(),
+        mihomo.get_proxy_providers(),
+    )
+    .await
+    .stringify_err()
 }

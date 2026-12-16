@@ -13,11 +13,7 @@ scripts/_env.sh
 .eslintcache
 .changelog_backups
 target
-CLAUDE.md
 .vfox.toml
-.vfox/
+.vfox
 .claude
-AGENTS.md
-
-# Minclash 本地截图产物
-ui-shots/
+.zed

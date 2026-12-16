@@ -1,104 +1,88 @@
-import fs from 'node:fs'
-import fsp from 'node:fs/promises'
-import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { parseArgs } from 'node:util'
 
-const VERSION_URL =
-  'https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt'
-const DEFAULT_CHANGELOG = 'Changelog.md'
-
-const args = process.argv.slice(2)
-const CHECK = args.includes('--check')
-const DRY_RUN = args.includes('--dry-run')
-
-const logError = (message, ...optionalParams) =>
-  console.error(message, ...optionalParams)
-const logInfo = (message, ...optionalParams) =>
-  console.log(message, ...optionalParams)
-
-function readArgValue(name) {
-  const index = args.indexOf(name)
-  if (index === -1) return null
-  return args[index + 1] ?? null
-}
-
-function normalizeVersion(version) {
-  const normalized = version.trim()
-  return normalized.startsWith('v') ? normalized : `v${normalized}`
-}
-
-async function fetchLatestVersion() {
-  const explicitVersion = readArgValue('--version')
-  if (explicitVersion) return normalizeVersion(explicitVersion)
-
-  const response = await fetch(VERSION_URL, {
-    method: 'GET',
-  })
-
-  if (!response.ok) {
-    throw new Error(`Failed to fetch ${VERSION_URL}: ${response.status}`)
-  }
-
-  return normalizeVersion(await response.text())
-}
-
-function replaceExistingLine(content, version) {
-  const mihomoLine =
-    /^(\s*-\s*(?:\*\*)?\s*Mihomo\(Meta\)\s*内核升级至\s*)v?\d+(?:\.\d+)+(?:[-+][^\s*]+)?((?:\*\*)?\s*)$/m
-
-  if (!mihomoLine.test(content)) return null
-
-  return content.replace(mihomoLine, `$1${version}$2`)
-}
-
-function insertMihomoLine(content, version) {
-  const title = /^## .+$/m
-  const match = content.match(title)
-
-  if (!match || match.index === undefined) {
-    throw new Error('could not find changelog title')
-  }
-
-  const titleEnd = match.index + match[0].length
-  const before = content.slice(0, titleEnd)
-  const after = content.slice(titleEnd).replace(/^\n*/, '\n\n')
-
-  return `${before}\n\n- **Mihomo(Meta) 内核升级至 ${version}**${after}`
-}
+const { values } = parseArgs({
+  options: {
+    'dry-run': { type: 'boolean', default: false },
+    check: { type: 'boolean', default: false },
+    version: { type: 'string' },
+    file: { type: 'string', default: 'Changelog.md' },
+  },
+})
 
 async function main() {
-  const cwd = process.cwd()
-  const changelogArg = readArgValue('--file')
-  const changelogPath = path.join(cwd, changelogArg || DEFAULT_CHANGELOG)
-
-  if (!fs.existsSync(changelogPath)) {
-    throw new Error(`could not find ${path.relative(cwd, changelogPath)}`)
+  let version = values.version
+  if (!version) {
+    const response = await fetch(
+      'https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt',
+      { signal: AbortSignal.timeout(30_000) },
+    )
+    if (!response.ok)
+      throw new Error(`Failed to fetch Mihomo version: ${response.status}`)
+    version = await response.text()
   }
+  version = version.trim().replace(/^v?/, 'v')
+  if (!/^v\d+\.\d+\.\d+$/.test(version))
+    throw new Error(`Invalid stable Mihomo version: ${version}`)
 
-  const version = await fetchLatestVersion()
-  const content = await fsp.readFile(changelogPath, 'utf-8')
+  const content = readFileSync(values.file, 'utf8')
+  const title = /^## .+$/m.exec(content)
+  if (!title) throw new Error('Could not find changelog title.')
+  const start = title.index + title[0].length
+  const end = content.indexOf('\n## ', start)
+  const section = content.slice(start, end === -1 ? undefined : end)
+  const line =
+    /^(\s*-\s*(?:\*\*)?\s*Mihomo(?:\(Meta\))?\s*内核升级至\s*)v?\d+(?:\.\d+)+(?:[-+][^\s*]+)?((?:\*\*)?[\t ]*)$/m
+  const nextSection = line.test(section)
+    ? section.replace(line, `$1${version}$2`)
+    : `\n\n- **Mihomo 内核升级至 ${version}**${section.replace(/^\n*/, '\n\n')}`
   const nextContent =
-    replaceExistingLine(content, version) ?? insertMihomoLine(content, version)
+    content.slice(0, start) +
+    nextSection +
+    (end === -1 ? '' : content.slice(end))
+  const changed = content !== nextContent
 
-  if (nextContent === content) {
-    logInfo(`Mihomo version in changelog is already ${version}`)
+  if (process.env.GITHUB_OUTPUT)
+    appendFileSync(
+      process.env.GITHUB_OUTPUT,
+      `version=${version}\nchanged=${changed}\n`,
+    )
+  if (!changed) {
+    console.log(`Mihomo version in changelog is already ${version}`)
     return
   }
 
-  if (CHECK) {
-    logError(`Mihomo version in changelog is not ${version}`)
-    process.exit(1)
-  }
-
-  if (DRY_RUN) {
-    logInfo(`Would update Mihomo version in changelog to ${version}`)
+  const diff = spawnSync(
+    'diff',
+    [
+      '-u',
+      '--label',
+      `a/${values.file}`,
+      '--label',
+      `b/${values.file}`,
+      values.file,
+      '-',
+    ],
+    { input: nextContent, encoding: 'utf8' },
+  )
+  if (diff.error) throw diff.error
+  if (diff.status !== 1)
+    throw new Error(diff.stderr || 'Could not preview changelog diff.')
+  process.stdout.write(diff.stdout)
+  if (process.env.GITHUB_STEP_SUMMARY)
+    appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      `### Mihomo ${version}\n\n\`\`\`diff\n${diff.stdout}\`\`\`\n`,
+    )
+  if (values.check) {
+    process.exitCode = 1
     return
   }
-
-  await fsp.writeFile(changelogPath, nextContent)
-  logInfo(`Updated Mihomo version in changelog to ${version}`)
+  if (!values['dry-run']) writeFileSync(values.file, nextContent)
 }
 
 main().catch((error) => {
-  logError('sync-mihomo-version failed:', error.message)
-  process.exit(1)
+  console.error('sync-mihomo-version failed:', error.message)
+  process.exitCode = 1
 })

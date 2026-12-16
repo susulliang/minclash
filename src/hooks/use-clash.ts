@@ -1,13 +1,20 @@
-import { useQuery } from '@tanstack/react-query'
 import { useLockFn } from 'ahooks'
+import i18n from 'i18next'
+import { useCallback } from 'react'
 import { getVersion } from 'tauri-plugin-mihomo-api'
 
 import {
   getClashInfo,
+  getClashMode,
   getRuntimeConfig,
   patchClashConfig,
 } from '@/services/cmds'
-import { queryClient } from '@/services/query-client'
+import { mutate } from '@/services/mutate'
+import {
+  revalidateQuery,
+  setCacheData,
+  useQuery,
+} from '@/services/query-client'
 
 type MutateClashUpdater =
   | ((old: IConfigData | undefined) => IConfigData | undefined)
@@ -42,10 +49,14 @@ const hasClashInfoPayload = (patch: ClashInfoPatch) =>
 
 const validatePortRange = (port: number) => {
   if (port < 1000) {
-    throw new Error('The port should not < 1000')
+    throw new Error(
+      i18n.t(($) => $.settings.modals.clashPort.messages.portTooLow),
+    )
   }
   if (port > 65535) {
-    throw new Error('The port should not > 65536')
+    throw new Error(
+      i18n.t(($) => $.settings.modals.clashPort.messages.portTooHigh),
+    )
   }
 }
 
@@ -65,32 +76,47 @@ export const useRuntimeConfig = (shouldFetch: boolean = true) => {
   })
 }
 
+// Fault-tolerant fallback for the current proxy mode, read straight from the
+// saved clash config on the backend (bypasses the strict BaseConfig path).
+export const useClashMode = (shouldFetch: boolean = true) => {
+  return useQuery({
+    queryKey: ['getClashMode'],
+    queryFn: getClashMode,
+    enabled: shouldFetch,
+  })
+}
+
 export const useClash = () => {
-  const { data: clash, refetch } = useRuntimeConfig()
+  const { data: clash } = useRuntimeConfig()
 
   const { data: versionData, refetch: mutateVersion } = useQuery({
     queryKey: ['getVersion'],
     queryFn: getVersion,
   })
 
-  const mutateClash = (updater?: MutateClashUpdater, revalidate?: boolean) => {
-    if (updater === undefined) {
-      return refetch()
-    }
-    const next =
-      typeof updater === 'function'
-        ? updater(queryClient.getQueryData<IConfigData>(['getRuntimeConfig']))
-        : updater
-    queryClient.setQueryData(['getRuntimeConfig'], next)
-    if (revalidate !== false) {
-      return refetch()
-    }
-    return Promise.resolve()
-  }
+  // Stable identity: consumers pass mutateClash into their own callbacks.
+  // revalidateQuery hits the same cache key refetch would, without capturing
+  // the per-render refetch closure.
+  const mutateClash = useCallback(
+    (updater?: MutateClashUpdater, revalidate?: boolean) => {
+      if (updater === undefined) {
+        return revalidateQuery(['getRuntimeConfig'])
+      }
+      void setCacheData<IConfigData>(['getRuntimeConfig'], updater)
+      if (revalidate !== false) {
+        return revalidateQuery(['getRuntimeConfig'])
+      }
+      return Promise.resolve()
+    },
+    [],
+  )
 
   const patchClash = useLockFn(async (patch: Partial<IConfigData>) => {
-    await patchClashConfig(patch)
-    mutateClash()
+    await mutate(() => patchClashConfig(patch), {
+      id: 'patch-clash-config',
+      revalidate: [['getRuntimeConfig']],
+      errorNotice: false,
+    })
   })
 
   const version = versionData?.meta
@@ -117,13 +143,17 @@ export const useClashInfo = () => {
 
     validatePorts(patch)
 
-    await patchClashConfig(patch)
-    mutateInfo()
-    queryClient.invalidateQueries({ queryKey: ['getClashConfig'] })
+    await mutate(() => patchClashConfig(patch), {
+      id: 'patch-clash-info',
+      revalidate: [['getClashInfo'], ['getClashConfig']],
+      errorNotice: false,
+    })
   })
 
-  const invalidateClashConfig = () =>
-    queryClient.invalidateQueries({ queryKey: ['getClashConfig'] })
+  const invalidateClashConfig = useCallback(
+    () => revalidateQuery(['getClashConfig']),
+    [],
+  )
 
   return {
     clashInfo,

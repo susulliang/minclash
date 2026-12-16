@@ -1,9 +1,9 @@
 import { getVergeConfig } from './cmds'
 import {
-  cacheLanguage,
   getCachedLanguage,
   initializeLanguage,
   resolveLanguage,
+  resolveSupportedLanguage,
 } from './i18n'
 
 let vergeConfigCache: IVergeConfig | null | undefined
@@ -45,7 +45,7 @@ export const setPreloadConfig = (config: IVergeConfig | null) => {
 
 export const getPreloadConfig = () => vergeConfigCache
 
-export const preloadConfig = async () => {
+const preloadConfig = async () => {
   try {
     const config = await getVergeConfig()
     setPreloadConfig(config)
@@ -57,50 +57,15 @@ export const preloadConfig = async () => {
   }
 }
 
-export const preloadLanguage = async (
-  vergeConfig?: IVergeConfig | null,
-  loadConfig: () => Promise<IVergeConfig | null> = preloadConfig,
-) => {
-  const cachedLanguage = getCachedLanguage()
-  if (cachedLanguage) {
-    return cachedLanguage
-  }
-
-  let resolvedConfig = vergeConfig
-
-  if (resolvedConfig === undefined) {
-    try {
-      resolvedConfig = await loadConfig()
-    } catch (error) {
-      console.warn(
-        '[preload.ts] Failed to read language from Verge config:',
-        error,
-      )
-      resolvedConfig = null
-    }
-  }
-
-  const languageFromConfig = resolvedConfig?.language
-  if (languageFromConfig) {
-    const resolved = resolveLanguage(languageFromConfig)
-    cacheLanguage(resolved)
-    return resolved
-  }
-
-  const browserLanguage = resolveLanguage(
-    typeof navigator !== 'undefined' ? navigator.language : undefined,
-  )
-  cacheLanguage(browserLanguage)
-  return browserLanguage
-}
-
 export const preloadAppData = async () => {
-  const configPromise = preloadConfig()
-  const initialLanguage = await preloadLanguage(undefined, () => configPromise)
-  const [config] = await Promise.all([
-    configPromise,
-    initializeLanguage(initialLanguage),
-  ])
+  const config = await preloadConfig()
+  const initialLanguage =
+    resolveSupportedLanguage(config?.language ?? undefined) ??
+    getCachedLanguage() ??
+    resolveLanguage(
+      typeof navigator !== 'undefined' ? navigator.language : undefined,
+    )
+  await initializeLanguage(initialLanguage)
   const initialThemeMode = resolveThemeMode(config)
   return { initialThemeMode }
 }

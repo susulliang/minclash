@@ -1,16 +1,15 @@
 import './assets/styles/index.scss'
 
 import { ResizeObserver } from '@juggle/resize-observer'
-import { QueryClientProvider } from '@tanstack/react-query'
-import { ComposeContextProvider } from 'foxact/compose-context-provider'
 import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { RouterProvider } from 'react-router'
+import { SWRConfig } from 'swr'
 import { MihomoWebSocket } from 'tauri-plugin-mihomo-api'
 
 import { BaseErrorBoundary } from './components/base'
-import { installMinclashI18n } from './minclash'
 import { router } from './pages/_routers'
+import { preloadHomePageCards } from './pages/home'
 import { AppDataProvider } from './providers/app-data-provider'
 import { WindowProvider } from './providers/window'
 import { FALLBACK_LANGUAGE, initializeLanguage } from './services/i18n'
@@ -19,12 +18,9 @@ import {
   resolveThemeMode,
   getPreloadConfig,
 } from './services/preload'
-import { queryClient } from './services/query-client'
-import {
-  LoadingCacheProvider,
-  ThemeModeProvider,
-  UpdateStateProvider,
-} from './services/states'
+import { swrConfig } from './services/query-client'
+import { ThemeModeProvider, UpdateStateProvider } from './services/states'
+import { AppStoreProvider } from './store/app-store'
 import { disableWebViewShortcuts } from './utils/disable-webview-shortcuts'
 
 if (!window.ResizeObserver) {
@@ -41,33 +37,33 @@ if (!container) {
 disableWebViewShortcuts()
 
 const initializeApp = (initialThemeMode: 'light' | 'dark') => {
-  const contexts = [
-    <ThemeModeProvider key="theme" initialState={initialThemeMode} />,
-    <LoadingCacheProvider key="loading" />,
-    <UpdateStateProvider key="update" />,
-  ]
-
   const root = createRoot(container)
   root.render(
     <React.StrictMode>
-      <ComposeContextProvider contexts={contexts}>
-        <BaseErrorBoundary>
-          <QueryClientProvider client={queryClient}>
-            <WindowProvider>
-              <AppDataProvider>
-                <RouterProvider router={router} />
-              </AppDataProvider>
-            </WindowProvider>
-          </QueryClientProvider>
-        </BaseErrorBoundary>
-      </ComposeContextProvider>
+      <ThemeModeProvider initialState={initialThemeMode}>
+        <AppStoreProvider>
+          <UpdateStateProvider>
+            <BaseErrorBoundary>
+              <SWRConfig value={swrConfig}>
+                <WindowProvider>
+                  <AppDataProvider>
+                    <RouterProvider router={router} />
+                  </AppDataProvider>
+                </WindowProvider>
+              </SWRConfig>
+            </BaseErrorBoundary>
+          </UpdateStateProvider>
+        </AppStoreProvider>
+      </ThemeModeProvider>
     </React.StrictMode>,
   )
 }
 
 const bootstrap = async () => {
-  installMinclashI18n()
-  const { initialThemeMode } = await preloadAppData()
+  const appDataPromise = preloadAppData()
+  void preloadHomePageCards()
+
+  const { initialThemeMode } = await appDataPromise
   initializeApp(initialThemeMode)
 }
 

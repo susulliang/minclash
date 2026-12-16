@@ -193,6 +193,10 @@ export type UrlLikeParts = {
   fragment?: string
 }
 
+export function normalizeHost(host: string): string {
+  return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
+}
+
 const URLLIKE_RE =
   /^(?:(?<auth>.*?)@)?(?<host>.*?)(?::(?<port>\d+))?\/?(?:\?(?<query>.*?))?(?:#(?<fragment>.*?))?$/
 
@@ -227,7 +231,7 @@ export function parseUrlLike(
 
   const result: UrlLikeParts = {
     auth,
-    host: groups.host,
+    host: normalizeHost(groups.host),
     port: groups.port,
     query: groups.query,
     fragment: groups.fragment,
@@ -237,17 +241,17 @@ export function parseUrlLike(
     : result
 }
 
+// Both predicates run per parsed proxy URI.
+const IPV4_REGEX = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/
+const IPV6_REGEX =
+  /^([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}$|^::$|^::1$|^([0-9a-fA-F]{1,4}:)*::([0-9a-fA-F]{1,4}:)*[0-9a-fA-F]{1,4}$/
+
 export function isIPv4(address: string): boolean {
-  // Check if the address is IPv4
-  const ipv4Regex = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/
-  return ipv4Regex.test(address)
+  return IPV4_REGEX.test(address)
 }
 
 export function isIPv6(address: string): boolean {
-  // Check if the address is IPv6 - simplified regex to avoid backreference issues
-  const ipv6Regex =
-    /^([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}$|^::$|^::1$|^([0-9a-fA-F]{1,4}:)*::([0-9a-fA-F]{1,4}:)*[0-9a-fA-F]{1,4}$/
-  return ipv6Regex.test(address)
+  return IPV6_REGEX.test(address)
 }
 
 export function decodeBase64OrOriginal(str: string): string {
@@ -260,7 +264,14 @@ export function decodeBase64OrOriginal(str: string): string {
   const padded = padLen === 0 ? normalized : normalized + '='.repeat(4 - padLen)
 
   try {
-    const decoded = atob(padded)
+    const decodedArray = new Uint8Array(
+      atob(padded)
+        .split('')
+        .map((c) => c.charCodeAt(0)),
+    )
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(
+      decodedArray,
+    )
     // Heuristic: only accept "text-like" results to avoid accidentally decoding
     // non-base64 strings that happen to be decodable.
     for (let i = 0; i < decoded.length; i++) {

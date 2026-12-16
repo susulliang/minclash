@@ -1,19 +1,23 @@
 import { alpha, Box, Button, LinearProgress } from '@mui/material'
-import { relaunch } from '@tauri-apps/plugin-process'
-import { open as openUrl } from '@tauri-apps/plugin-shell'
-import type { DownloadEvent } from '@tauri-apps/plugin-updater'
+import type { Update } from '@tauri-apps/plugin-updater'
 import { useLockFn } from 'ahooks'
 import type { Ref } from 'react'
-import { useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useImperativeHandle, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import ReactMarkdown from 'react-markdown'
-import rehypeRaw from 'rehype-raw'
+import type { Options as ReactMarkdownOptions } from 'react-markdown'
 
 import { BaseDialog, DialogRef } from '@/components/base'
 import { useUpdate } from '@/hooks/use-update'
-import { portableFlag } from '@/pages/_layout'
+import type { DownloadEvent } from '@/services/bindings'
+import {
+  cancelUpdateDownload,
+  installUpdate,
+  restartApp,
+} from '@/services/cmds'
+import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 import { useSetUpdateState, useUpdateState } from '@/services/states'
+import { openExternalUrl } from '@/utils/open-external-url'
 
 type MarkdownNode = {
   type: string
@@ -25,11 +29,26 @@ type MarkdownNode = {
 }
 
 const GITHUB_ALERTS = {
-  note: { label: 'Note', color: '#0969da' },
-  tip: { label: 'Tip', color: '#1a7f37' },
-  important: { label: 'Important', color: '#8250df' },
-  warning: { label: 'Warning', color: '#9a6700' },
-  caution: { label: 'Caution', color: '#cf222e' },
+  note: {
+    labelKey: 'settings.modals.update.alerts.note',
+    color: '#0969da',
+  },
+  tip: {
+    labelKey: 'settings.modals.update.alerts.tip',
+    color: '#1a7f37',
+  },
+  important: {
+    labelKey: 'settings.modals.update.alerts.important',
+    color: '#8250df',
+  },
+  warning: {
+    labelKey: 'settings.modals.update.alerts.warning',
+    color: '#9a6700',
+  },
+  caution: {
+    labelKey: 'settings.modals.update.alerts.caution',
+    color: '#cf222e',
+  },
 } as const
 
 type GitHubAlertType = keyof typeof GITHUB_ALERTS
@@ -38,6 +57,50 @@ const GITHUB_ALERT_PATTERN =
   /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][\t ]*\n?/i
 const GITHUB_ALERT_CLASS_PATTERN =
   /markdown-alert-(note|tip|important|warning|caution)/
+const UPDATE_MARKDOWN_ID_PREFIX = 'update-markdown-'
+
+const shouldShowReleaseNotes = (language: string) => language === 'zh'
+
+const LazyReactMarkdown = lazy(async () => {
+  const [
+    { default: ReactMarkdown },
+    { default: rehypeRaw },
+    { default: rehypeSanitize, defaultSchema },
+  ] = await Promise.all([
+    import('react-markdown'),
+    import('rehype-raw'),
+    import('rehype-sanitize'),
+  ])
+
+  const sanitizeSchema = {
+    ...defaultSchema,
+    clobberPrefix: UPDATE_MARKDOWN_ID_PREFIX,
+    attributes: {
+      ...defaultSchema.attributes,
+      blockquote: [
+        ...(defaultSchema.attributes?.blockquote ?? []),
+        [
+          'className',
+          'markdown-alert',
+          ...Object.keys(GITHUB_ALERTS).map((type) => `markdown-alert-${type}`),
+        ],
+      ],
+      p: [
+        ...(defaultSchema.attributes?.p ?? []),
+        ['className', 'markdown-alert-title'],
+      ],
+    },
+  }
+
+  return {
+    default: (props: ReactMarkdownOptions) => (
+      <ReactMarkdown
+        {...props}
+        rehypePlugins={[rehypeRaw, [rehypeSanitize, sanitizeSchema]]}
+      />
+    ),
+  }
+})
 
 const getAlertTypeFromClassName = (
   className: unknown,
@@ -51,6 +114,84 @@ const getAlertTypeFromClassName = (
   return match?.[1] as GitHubAlertType | null
 }
 
+const openUrlWithNotice = (url: string) => {
+  void openExternalUrl(url).catch(showNotice.error)
+}
+
+// Renderer map is static; a per-render identity would remount every link and
+// blockquote subtree while download progress re-renders the dialog.
+const MARKDOWN_COMPONENTS: ReactMarkdownOptions['components'] = {
+  a: ({ href, children, ...props }) => {
+    const isFragment = href?.startsWith('#') ?? false
+    const renderedHref = isFragment
+      ? `#${UPDATE_MARKDOWN_ID_PREFIX}${href?.slice(1)}`
+      : href
+        ? '#'
+        : undefined
+
+    return (
+      <a
+        {...props}
+        href={renderedHref}
+        target={undefined}
+        rel={undefined}
+        onClick={(event) => {
+          if (isFragment) return
+          event.preventDefault()
+          if (!href) return
+          openUrlWithNotice(href)
+        }}
+        onAuxClick={(event) => {
+          if (isFragment) return
+          event.preventDefault()
+          if (event.button === 1 && href) {
+            openUrlWithNotice(href)
+          }
+        }}
+      >
+        {children}
+      </a>
+    )
+  },
+  blockquote: ({ className, children }) => {
+    const alertType = getAlertTypeFromClassName(className)
+
+    if (!alertType) {
+      return <blockquote className={className}>{children}</blockquote>
+    }
+
+    return (
+      <Box
+        component="blockquote"
+        className={className}
+        sx={(theme) => {
+          const color = GITHUB_ALERTS[alertType].color
+          return {
+            m: '12px 0 18px',
+            px: 2,
+            py: 1,
+            borderLeft: `4px solid ${color}`,
+            borderRadius: 1,
+            bgcolor: alpha(color, theme.palette.mode === 'dark' ? 0.16 : 0.08),
+            '& p': {
+              my: 0.75,
+            },
+            '& .markdown-alert-title': {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 0.75,
+              fontWeight: 700,
+              lineHeight: 1.4,
+            },
+          }
+        }}
+      >
+        {children}
+      </Box>
+    )
+  },
+}
+
 const findFirstTextNode = (node: MarkdownNode): MarkdownNode | null => {
   if (node.type === 'text') return node
   for (const child of node.children ?? []) {
@@ -60,7 +201,7 @@ const findFirstTextNode = (node: MarkdownNode): MarkdownNode | null => {
   return null
 }
 
-const remarkGitHubAlerts = () => {
+const remarkGitHubAlerts = (labels: Record<GitHubAlertType, string>) => {
   const visit = (node: MarkdownNode) => {
     for (const child of node.children ?? []) {
       visit(child)
@@ -95,7 +236,7 @@ const remarkGitHubAlerts = () => {
       children: [
         {
           type: 'text',
-          value: GITHUB_ALERTS[alertType].label,
+          value: labels[alertType],
         },
       ],
     })
@@ -104,96 +245,122 @@ const remarkGitHubAlerts = () => {
   return visit
 }
 
-export function UpdateViewer({ ref }: { ref?: Ref<DialogRef> }) {
-  const { t } = useTranslation()
+export interface UpdateViewerRef extends DialogRef {
+  open: (update?: Update | null) => void
+}
+
+export function UpdateViewer({ ref }: { ref?: Ref<UpdateViewerRef> }) {
+  const { t, i18n } = useTranslation()
 
   const [open, setOpen] = useState(false)
   const updateState = useUpdateState()
   const setUpdateState = useSetUpdateState()
 
-  const { updateInfo } = useUpdate()
+  const { updateInfo: detectedUpdate, checkUpdate } = useUpdate()
+  const [refreshedUpdate, setRefreshedUpdate] = useState<Update | null>()
+  const updateInfo =
+    refreshedUpdate === undefined ? detectedUpdate : refreshedUpdate
 
-  const [downloaded, setDownloaded] = useState(0)
-  const [total, setTotal] = useState(0)
-  const downloadedRef = useRef(0)
-  const totalRef = useRef(0)
+  const [download, setDownload] = useState({
+    downloaded: 0,
+    total: 0,
+  })
+  const { downloaded, total } = download
 
-  const progress = useMemo(() => {
-    if (total <= 0) return 0
-    return Math.min((downloaded / total) * 100, 100)
-  }, [downloaded, total])
+  // Install cannot be cancelled; only the download can.
+  const [installing, setInstalling] = useState(false)
+
+  const progress = total <= 0 ? 0 : Math.min((downloaded / total) * 100, 100)
 
   useImperativeHandle(ref, () => ({
-    open: () => setOpen(true),
+    open: (update) => {
+      setRefreshedUpdate(update)
+      setOpen(true)
+    },
     close: () => setOpen(false),
   }))
 
+  const githubAlertLabels = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(GITHUB_ALERTS).map(([type, alert]) => [
+          type,
+          t(alert.labelKey),
+        ]),
+      ) as Record<GitHubAlertType, string>,
+    [t],
+  )
+  const remarkPlugins = useMemo(
+    () => [() => remarkGitHubAlerts(githubAlertLabels)],
+    [githubAlertLabels],
+  )
+
+  const activeLanguage = i18n.resolvedLanguage ?? i18n.language
   const markdownContent = useMemo(() => {
     if (!updateInfo?.body) {
-      return 'New Version is available'
+      return t('settings.modals.update.messages.available')
+    }
+    if (!shouldShowReleaseNotes(activeLanguage)) {
+      return t('settings.modals.update.messages.available')
     }
     return updateInfo?.body
-  }, [updateInfo])
-
-  const breakChangeFlag = useMemo(() => {
-    if (!updateInfo?.body) {
-      return false
-    }
-    return updateInfo?.body.toLowerCase().includes('break change')
-  }, [updateInfo])
+  }, [activeLanguage, t, updateInfo])
 
   const onUpdate = useLockFn(async () => {
-    if (portableFlag) {
-      showNotice.error('settings.modals.update.messages.portableError')
-      return
-    }
     if (!updateInfo?.body) return
-    if (breakChangeFlag) {
-      showNotice.error('settings.modals.update.messages.breakChangeError')
-      return
-    }
     if (updateState) return
     setUpdateState(true)
-    setDownloaded(0)
-    setTotal(0)
-    downloadedRef.current = 0
-    totalRef.current = 0
+    setDownload({ downloaded: 0, total: 0 })
 
     const onDownloadEvent = (event: DownloadEvent) => {
       if (event.event === 'Started') {
-        const contentLength = event.data.contentLength ?? 0
-        totalRef.current = contentLength
-        setTotal(contentLength)
-        setDownloaded(0)
-        downloadedRef.current = 0
-        return
-      }
-
-      if (event.event === 'Progress') {
-        setDownloaded((prev) => {
-          const next = prev + event.data.chunkLength
-          downloadedRef.current = next
-          return next
-        })
-      }
-
-      if (event.event === 'Finished' && totalRef.current === 0) {
-        totalRef.current = downloadedRef.current
-        setTotal(downloadedRef.current)
+        setDownload({ downloaded: 0, total: event.data.contentLength ?? 0 })
+      } else if (event.event === 'Progress') {
+        setDownload((prev) => ({
+          ...prev,
+          downloaded: prev.downloaded + event.data.chunkLength,
+        }))
+      } else if (event.event === 'Finished') {
+        setDownload((prev) => ({
+          ...prev,
+          total: prev.total || prev.downloaded,
+        }))
+      } else if (event.event === 'Installing') {
+        setInstalling(true)
       }
     }
 
     try {
-      await updateInfo.downloadAndInstall(onDownloadEvent)
-      await relaunch()
+      const result = await mutate(
+        () => installUpdate(updateInfo.version, onDownloadEvent),
+        {
+          id: 'install-app-update',
+          errorNotice: false,
+        },
+      )
+      if (result.ok && result.value === 'update_changed') {
+        const { data } = await checkUpdate()
+        setRefreshedUpdate(data)
+        if (data) {
+          showNotice.info('settings.modals.update.messages.available')
+        } else {
+          setOpen(false)
+          showNotice.info(
+            'settings.components.verge.advanced.notifications.latestVersion',
+          )
+        }
+      } else if (result.ok && result.value === 'installed') {
+        await mutate(() => restartApp(), {
+          id: 'restart-app',
+          errorNotice: false,
+        })
+      }
     } catch (err: any) {
       showNotice.error(err)
     } finally {
       setUpdateState(false)
-      setDownloaded(0)
-      setTotal(0)
-      downloadedRef.current = 0
-      totalRef.current = 0
+      setDownload({ downloaded: 0, total: 0 })
+      setInstalling(false)
     }
   })
 
@@ -228,7 +395,7 @@ export function UpdateViewer({ ref }: { ref?: Ref<DialogRef> }) {
             size="small"
             sx={{ whiteSpace: 'nowrap' }}
             onClick={() => {
-              openUrl(
+              openUrlWithNotice(
                 `https://github.com/clash-verge-rev/clash-verge-rev/releases/tag/v${updateInfo?.version}`,
               )
             }}
@@ -247,8 +414,17 @@ export function UpdateViewer({ ref }: { ref?: Ref<DialogRef> }) {
       }}
       okBtn={t('settings.modals.update.actions.update')}
       cancelBtn={t('shared.actions.cancel')}
+      disableCancel={installing}
       onClose={() => setOpen(false)}
-      onCancel={() => setOpen(false)}
+      onCancel={() => {
+        if (updateState) {
+          void mutate(() => cancelUpdateDownload(), {
+            id: 'cancel-update-download',
+            errorNotice: false,
+          }).catch(showNotice.error)
+        }
+        setOpen(false)
+      }}
       onOk={onUpdate}
     >
       <Box
@@ -367,66 +543,20 @@ export function UpdateViewer({ ref }: { ref?: Ref<DialogRef> }) {
           },
         }}
       >
-        <ReactMarkdown
-          remarkPlugins={[remarkGitHubAlerts]}
-          rehypePlugins={[rehypeRaw]}
-          components={{
-            a: ({ ...props }) => {
-              const { children } = props
-              return (
-                <a {...props} target="_blank" rel="noreferrer">
-                  {children}
-                </a>
-              )
-            },
-            blockquote: ({ className, children }) => {
-              const alertType = getAlertTypeFromClassName(className)
-
-              if (!alertType) {
-                return <blockquote className={className}>{children}</blockquote>
-              }
-
-              return (
-                <Box
-                  component="blockquote"
-                  className={className}
-                  sx={(theme) => {
-                    const color = GITHUB_ALERTS[alertType].color
-                    return {
-                      m: '12px 0 18px',
-                      px: 2,
-                      py: 1,
-                      borderLeft: `4px solid ${color}`,
-                      borderRadius: 1,
-                      bgcolor: alpha(
-                        color,
-                        theme.palette.mode === 'dark' ? 0.16 : 0.08,
-                      ),
-                      '& p': {
-                        my: 0.75,
-                      },
-                      '& .markdown-alert-title': {
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 0.75,
-                        fontWeight: 700,
-                        lineHeight: 1.4,
-                      },
-                    }
-                  }}
-                >
-                  {children}
-                </Box>
-              )
-            },
-          }}
-        >
-          {markdownContent}
-        </ReactMarkdown>
+        {open && (
+          <Suspense fallback={<LinearProgress />}>
+            <LazyReactMarkdown
+              remarkPlugins={remarkPlugins}
+              components={MARKDOWN_COMPONENTS}
+            >
+              {markdownContent}
+            </LazyReactMarkdown>
+          </Suspense>
+        )}
       </Box>
       {updateState && (
         <LinearProgress
-          variant={total > 0 ? 'determinate' : 'indeterminate'}
+          variant={total > 0 && !installing ? 'determinate' : 'indeterminate'}
           value={progress}
           sx={{ mt: 1 }}
         />
