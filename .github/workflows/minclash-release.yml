@@ -306,17 +306,37 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
 
-          $releaseDir = "target/$env:TARGET/release"
-          $candidates = @(
-            (Join-Path $releaseDir 'Mini Klash.exe'),
-            (Join-Path $releaseDir 'clash-verge.exe')
-          ) | Where-Object { Test-Path $_ }
-
-          if (-not $candidates) {
-            throw "Main executable not found under $releaseDir"
+          $workspace = $env:GITHUB_WORKSPACE
+          $releaseDirs = @(
+            (Join-Path $workspace "target/$env:TARGET/release"),
+            (Join-Path $workspace "target/release")
+          ) | Select-Object -Unique
+          Write-Host "Workspace: $workspace"
+          Write-Host "Target: $env:TARGET"
+          foreach ($dir in $releaseDirs) {
+            Write-Host "Checking release dir: $dir"
+            if (Test-Path -LiteralPath $dir) {
+              Get-ChildItem -LiteralPath $dir -Filter '*.exe' |
+                ForEach-Object { Write-Host "Found executable: $($_.Name)" }
+            }
           }
 
-          $appExe = Get-Item $candidates[0]
+          $appExe = foreach ($dir in $releaseDirs) {
+            if (Test-Path -LiteralPath $dir) {
+              Get-ChildItem -LiteralPath $dir -Filter '*.exe' |
+                Where-Object { $_.Name -in @('Mini Klash.exe', 'clash-verge.exe') }
+            }
+          } | Select-Object -First 1
+          if (-not $appExe) {
+            Write-Host "Falling back to recursive search under target/"
+            $appExe = Get-ChildItem -LiteralPath (Join-Path $workspace 'target') -Recurse -File -Filter 'Mini Klash.exe' |
+              Where-Object { $_.FullName -match '[\\/]release[\\/]' } |
+              Select-Object -First 1
+          }
+          if (-not $appExe) {
+            throw "Main executable not found under $($releaseDirs -join ', ')"
+          }
+
           $appInfo = $appExe.VersionInfo
           Write-Host "Main executable: $($appExe.FullName)"
           Write-Host "ProductName: $($appInfo.ProductName)"
@@ -330,10 +350,25 @@ jobs:
             throw "Unexpected main executable FileDescription: $($appInfo.FileDescription)"
           }
 
-          $installer = Get-ChildItem "target/$env:TARGET/release/bundle/nsis" -Filter '*.exe' |
-            Select-Object -First 1
+          $nsisDir = foreach ($dir in $releaseDirs) {
+            Join-Path (Split-Path -Parent $dir) "release/bundle/nsis"
+          } | Select-Object -Unique | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          $installer = $null
+          if ($nsisDir) {
+            Write-Host "NSIS dir: $nsisDir"
+            $installer = Get-ChildItem -LiteralPath $nsisDir -Filter '*.exe' |
+              Select-Object -First 1
+          }
           if (-not $installer) {
-            throw "NSIS installer not found."
+            Write-Host "Falling back to recursive search for the NSIS installer."
+            $installer = Get-ChildItem -LiteralPath (Join-Path $workspace 'target') -Recurse -File -Filter 'Mini Klash_*_x64-setup.exe' |
+              Select-Object -First 1
+          }
+          if (-not $installer) {
+            throw "NSIS installer not found under $($releaseDirs -join ', ')"
+          }
+          if (-not $installer) {
+            throw "NSIS installer not found under $nsisDir"
           }
           Write-Host "Installer: $($installer.Name)"
           $installerInfo = $installer.VersionInfo
