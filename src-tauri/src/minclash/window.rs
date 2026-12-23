@@ -11,9 +11,9 @@ use clash_verge_logging::{Type, logging, logging_error};
 pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const MINI_WINDOW_LABEL: &str = "mini";
 
-const DARK_BACKGROUND_COLOR: Color = Color(46, 48, 61, 255); // #2E303D
+const DARK_BACKGROUND_COLOR: Color = Color(11, 11, 12, 255); // #0B0B0C
 const LIGHT_BACKGROUND_COLOR: Color = Color(245, 245, 245, 255); // #F5F5F5
-const DARK_BACKGROUND_HEX: &str = "#2E303D";
+const DARK_BACKGROUND_HEX: &str = "#0B0B0C";
 const LIGHT_BACKGROUND_HEX: &str = "#F5F5F5";
 
 // 迷你窗口默认尺寸：足够放下状态卡 + 模式滑杆 + 流量图，同时不占屏幕
@@ -136,6 +136,35 @@ pub fn close_mini_window() {
         let _ = window.destroy();
         logging!(info, Type::Window, "迷你窗口已关闭");
     }
+}
+
+/// 迷你窗口的关闭请求（自绘按钮与系统边框按钮都会走这里）：
+/// 隐藏到托盘而不是退出应用，托盘仍可唤起主窗口。
+pub fn handle_mini_window_close(event: &tauri::WindowEvent) {
+    if handle::Handle::global().is_exiting() {
+        return;
+    }
+
+    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        api.prevent_close();
+
+        if let Some(window) = handle::Handle::app_handle().get_webview_window(MINI_WINDOW_LABEL) {
+            let _ = window.hide();
+            logging!(info, Type::Window, "迷你窗口已隐藏到托盘");
+        }
+    }
+}
+
+/// 隐藏迷你窗口到托盘（自绘关闭按钮走这里，不依赖窗口 ACL）
+#[tauri::command]
+#[specta::specta]
+pub async fn minclash_hide_mini_window(app: AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(MINI_WINDOW_LABEL) {
+        window.hide().map_err(|e| e.to_string())?;
+        logging!(info, Type::Window, "迷你窗口已隐藏到托盘");
+    }
+
+    Ok(())
 }
 
 /// 迷你 -> 完整 UI：先确保主窗口存在，再销毁迷你窗口

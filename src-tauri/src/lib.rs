@@ -438,6 +438,14 @@ pub fn run() -> std::process::ExitCode {
             }
             _ => {}
         },
+        // Minclash: 迷你窗口关闭时隐藏到托盘，而不是退出应用
+        tauri::RunEvent::WindowEvent { label, event, .. }
+            if label == crate::minclash::window::MINI_WINDOW_LABEL =>
+        {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                crate::minclash::window::handle_mini_window_close(&event);
+            }
+        }
         _ => {}
     });
     std::process::ExitCode::SUCCESS

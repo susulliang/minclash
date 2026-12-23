@@ -7,6 +7,9 @@ import { openMiniWindow } from '../services/window'
 
 /**
  * 完整 UI 右上角的小按钮：销毁主窗口并回到迷你播放器窗口。
+ *
+ * 顶栏 `.the-bar` 是静态定位，会被绝对定位的 `.the-content` 覆盖，
+ * 这里把按钮自身抬到内容层之上，否则点击会落到页面标题的拖拽区域上。
  */
 export const MinclashMiniButton = () => {
   const mt = useMiniT()
@@ -18,6 +21,7 @@ export const MinclashMiniButton = () => {
         size="small"
         color="inherit"
         aria-label={mt('miniclash.actions.openMiniPlayer')}
+        sx={{ position: 'relative', zIndex: 3 }}
         onClick={() => {
           void openMiniWindow().then((opened) => {
             if (!opened) navigate('/mini')

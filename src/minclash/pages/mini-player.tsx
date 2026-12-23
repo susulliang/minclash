@@ -22,12 +22,13 @@ import { useNavigate } from 'react-router'
 import { useProxyDelayState } from '@/hooks/use-proxy-delay-state'
 import { useProxySelection } from '@/hooks/use-proxy-selection'
 import { useSystemProxyState } from '@/hooks/use-system-proxy-state'
+import { MiniCat } from '@/minclash/components/mini-cat'
 import { MiniModeSwitch } from '@/minclash/components/mini-mode-switch'
 import { MiniTraffic } from '@/minclash/components/mini-traffic'
 import { usePrimaryProxy } from '@/minclash/hooks/use-primary-proxy'
 import { useMiniT } from '@/minclash/i18n'
 import {
-  closeCurrentWindow,
+  hideMiniWindow,
   isTauriRuntime,
   openFullUIWindow,
 } from '@/minclash/services/window'
@@ -72,8 +73,9 @@ const MiniPlayer = () => {
       createTheme({
         palette: {
           mode: isDark ? 'dark' : 'light',
-          primary: { main: '#8b7cff' },
-          secondary: { main: '#ec6f9c' },
+          // 深色主题为黑白单色，流量图也跟随 palette 使用灰阶
+          primary: { main: isDark ? '#e6e6e8' : '#8b7cff' },
+          secondary: { main: isDark ? '#9a9aa0' : '#ec6f9c' },
         },
       }),
     [isDark],
@@ -143,7 +145,6 @@ const MiniPlayer = () => {
 
   const connected = indicator && Boolean(currentName)
   const status = !hasSubscription ? 'empty' : connected ? 'connected' : 'idle'
-  const cat = status === 'connected' ? '🐱' : status === 'empty' ? '🫧' : '😴'
   const timeoutText = mt('shared.labels.timeout')
   const delayText = formatDelay(delayValue, timeoutText)
   const delayTone = getDelayTone(delayValue)
@@ -172,10 +173,10 @@ const MiniPlayer = () => {
             <header className="mini-head">
               <div className="mini-identity" data-tauri-drag-region="true">
                 <span className="mini-cat" key={status}>
-                  {cat}
+                  <MiniCat connected={connected} />
                 </span>
                 <div className="mini-identity__text">
-                  <span className="mini-brand">Minclash</span>
+                  <span className="mini-brand">Mini Klash</span>
                   <span className="mini-status">
                     <i className={`mini-dot mini-dot--${status}`} />
                     {statusText}
@@ -189,7 +190,7 @@ const MiniPlayer = () => {
                     <IconButton
                       className="mini-settings mini-close"
                       size="small"
-                      onClick={closeCurrentWindow}
+                      onClick={() => void hideMiniWindow()}
                       aria-label={mt('shared.actions.close')}
                     >
                       <CloseRounded fontSize="small" />
@@ -329,7 +330,7 @@ const MiniPlayer = () => {
           transformOrigin={{ vertical: 'bottom', horizontal: 'center' }}
           slotProps={{
             paper: {
-              className: 'mini-menu',
+              className: isDark ? 'mini-menu mini-menu--dark' : 'mini-menu',
               elevation: 0,
             },
           }}

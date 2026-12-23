@@ -98,6 +98,7 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
             // Minclash mini/main window switching
             crate::minclash::window::minclash_open_main_window,
             crate::minclash::window::minclash_open_mini_window,
+            crate::minclash::window::minclash_hide_mini_window,
         ])
         .error_handling(tauri_specta::ErrorHandlingMode::Throw)
         .dangerously_cast_bigints_to_number()

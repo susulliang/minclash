@@ -1,7 +1,6 @@
 // Minclash commands are registered in src-tauri/src/ipc.rs but not part of the
 // upstream generated bindings, so this service module invokes them directly.
 import { invoke } from '@tauri-apps/api/core'
-import { getCurrentWindow } from '@tauri-apps/api/window'
 
 export const isTauriRuntime = () =>
   typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -32,10 +31,15 @@ export const openMiniWindow = async () => {
   return true
 }
 
-/** 关闭当前窗口（迷你窗口右上角的关闭按钮） */
-export const closeCurrentWindow = () => {
+/**
+ * 迷你窗口的关闭按钮：隐藏到托盘，应用保持运行，托盘仍可唤起主窗口。
+ * 隐藏由 Rust 侧执行，避免依赖窗口 ACL。
+ */
+export const hideMiniWindow = async () => {
   if (!isTauriRuntime()) return
-  void getCurrentWindow()
-    .close()
-    .catch((error) => console.warn('[Minclash] close window:', error))
+  try {
+    await invoke('minclash_hide_mini_window')
+  } catch (error) {
+    console.warn('[Minclash] hide mini window:', error)
+  }
 }

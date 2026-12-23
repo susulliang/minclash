@@ -4,7 +4,7 @@ name: Minclash Release
 # 仅构建两个目标：
 #   - macOS arm64   : aarch64-apple-darwin
 #   - Windows x64   : x86_64-pc-windows-msvc
-# 由 minclash-vX.Y.Z[.N] 形式的 tag 触发：创建或更新 GitHub Release 并上传两个平台的安装包。
+# 由 MiniKlash-v.X.Y.Z[.N] 形式的 tag 触发：创建或更新 GitHub Release 并上传两个平台的安装包。
 # 使用自定义前缀而非 v*.*.*，避免同时命中上游 release.yml 的 tag 过滤。
 # macOS 使用 ad-hoc 签名（signingIdentity: "-"），无开发者证书时也能正常打开 DMG；
 # 构建后会执行 codesign --verify --deep --strict 与 hdiutil verify 自检。
@@ -13,7 +13,7 @@ name: Minclash Release
 on:
   push:
     tags:
-      - 'minclash-v*'
+      - 'MiniKlash-v.*'
 
 permissions:
   contents: write
@@ -49,9 +49,9 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           echo "Current tag: $TAG"
 
-          # 只接受 minclash-vX.Y.Z 或 minclash-vX.Y.Z.N
-          if [[ ! "$TAG" =~ ^minclash-v([0-9]+\.[0-9]+\.[0-9]+)(\.[0-9]+)?$ ]]; then
-            echo "::error::Tag $TAG does not follow the minclash-vX.Y.Z[.N] convention."
+          # 只接受 MiniKlash-v.X.Y.Z 或 MiniKlash-v.X.Y.Z.N
+          if [[ ! "$TAG" =~ ^MiniKlash-v\.([0-9]+\.[0-9]+\.[0-9]+)(\.[0-9]+)?$ ]]; then
+            echo "::error::Tag $TAG does not follow the MiniKlash-v.X.Y.Z[.N] convention."
             exit 1
           fi
 
@@ -81,7 +81,7 @@ jobs:
           fi
 
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=${TAG#minclash-v}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#MiniKlash-v.}" >> "$GITHUB_OUTPUT"
           echo "base_version=$BASE_VERSION" >> "$GITHUB_OUTPUT"
           echo "upstream_version=$UPSTREAM_VERSION" >> "$GITHUB_OUTPUT"
 

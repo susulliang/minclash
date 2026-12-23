@@ -132,11 +132,31 @@ const patches = [
       'mod enhance;\nmod feat;\npub mod ipc;\nmod minclash;\nmod process;',
   },
   {
+    name: 'lib.rs: hide the mini window instead of exiting on close',
+    file: 'src-tauri/src/lib.rs',
+    find: `            _ => {}
+        },
+        _ => {}
+    });`,
+    replace: `            _ => {}
+        },
+        // Minclash: 迷你窗口关闭时隐藏到托盘，而不是退出应用
+        tauri::RunEvent::WindowEvent { label, event, .. }
+            if label == crate::minclash::window::MINI_WINDOW_LABEL =>
+        {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                crate::minclash::window::handle_mini_window_close(&event);
+            }
+        }
+        _ => {}
+    });`,
+  },
+  {
     name: 'ipc.rs: register window switching commands',
     file: 'src-tauri/src/ipc.rs',
     find: '            cmd::check_media_unlock_item,\n        ])',
     replace:
-      '            cmd::check_media_unlock_item,\n            // Minclash mini/main window switching\n            crate::minclash::window::minclash_open_main_window,\n            crate::minclash::window::minclash_open_mini_window,\n        ])',
+      '            cmd::check_media_unlock_item,\n            // Minclash mini/main window switching\n            crate::minclash::window::minclash_open_main_window,\n            crate::minclash::window::minclash_open_mini_window,\n            crate::minclash::window::minclash_hide_mini_window,\n        ])',
   },
   {
     name: 'resolve/mod.rs: expose the window script helper to Minclash',
